@@ -1,3 +1,7 @@
 *.o
 *.d
 *.a
+# CMake build trees (cmake -S . -B build)
+build/
+# build output; the older Eclipse build kept this binary inside a Release_* dir
+sbg/bin/pdbtool_gcc
