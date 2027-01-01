@@ -76,7 +76,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${KORP_BIN_DIR}")
 
 # --- chaconlib: the shared code ---------------------------------------------
-set(KORP_CHACONLIB_TAG "b50a8bac5407b0b7f906e366947ad6c8595aa363" CACHE STRING "chaconlib commit or tag to build against")
+set(KORP_CHACONLIB_TAG "f0ca4f48456fa5dd70e0063cfdec252a360e9bc3" CACHE STRING "chaconlib commit or tag to build against")
 include(FetchContent)
 FetchContent_Declare(chaconlib
   GIT_REPOSITORY https://github.com/chaconlab/chaconlib.git
