@@ -90,9 +90,6 @@ Without network, or against a local chaconlib checkout:
 cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_CHACONLIB=/path/to/chaconlib
 ```
 
-`sbg/compile_korp.sh` runs the same configure and build, forwards any argument to `cmake`, and
-reads `KORP_BUILD_DIR` and `KORP_BIN_DIR` from the environment.
-
 ## Tests
 
 There is no `ctest` wiring; the golden harness is run directly. It needs both maps, and without

@@ -69,8 +69,8 @@ would silently disable `assert()`. Static libraries go to `<build>/lib`, executa
 `KORP_BIN_DIR`. The old naming is preserved: `_gcc` suffix with GCC (`korpe_gcc`, `korp_gcc`,
 `pdbtool_gcc`), no suffix with icpx (`korpe`, `korp`, `pdb`). There are no `install()` rules.
 
-`sbg/compile_korp.sh` is a wrapper around the same two commands. It forwards extra arguments to
-`cmake` and reads `KORP_BUILD_DIR` and `KORP_BIN_DIR`.
+`sbg/compile_korp.sh` was kept for a while as a wrapper around the same two commands; it was
+deleted on 2027-01-02, and CMake is the only build.
 
 ## Code changes
 
