@@ -1,0 +1,8 @@
+# Multi-run input for korpe: three consecutive real entries of
+# CASP12DCsel20/casp12dcsel20_05.txt (the native T0860D1 plus two decoys).
+# check.sh stages the three .pdb files beside this list, because korpe's
+# multi-run mode resolves each basename in the current directory.
+#
+T0860D1
+T0860D1_s026m1
+T0860D1_s119m1
