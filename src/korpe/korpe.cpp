@@ -498,11 +498,10 @@ static float *****load_rama_potential(char *ramafile, int rama_model, char *prog
 	return allmaps;
 }
 
-// Which atoms the run keeps, decided by the energy model (and overridden by
-// RASP repacking, which only ever needs CA).  The 56 case refuses any KORP map
+// Which atoms the run keeps, decided by the energy model.  The 56 case refuses any KORP map
 // that is not plain N,CA,C, because Rama+KORP is unimplemented for the other
 // frames.  Cases copied verbatim from main().
-static int select_cgmodel(int emodel, korp *map, bool rasp_switch)
+static int select_cgmodel(int emodel, korp *map)
 {
 	int cgmodel = 0;
 	switch(emodel)
@@ -536,11 +535,6 @@ static int select_cgmodel(int emodel, korp *map, bool rasp_switch)
 		}
 		cgmodel = 0; // 0= N,CA,C model
 		break;
-	}
-
-	if(rasp_switch) // Re-packing loop side-chains with RASP
-	{
-		cgmodel = 0; // CA, minimal backbone atoms
 	}
 	return cgmodel;
 }
@@ -891,11 +885,11 @@ static void write_gnuplot_file(char *gpfile, char *dummy, char *pdbname, char *o
 	fclose(f_plot);
 	fprintf(stdout,"Gnuplot energies dumped into: %s\n",gpfile);
 }
-static void find_loop_anchors(Macromolecule *mol, int ri, int rf, char chain, bool loops_switch, bool rasp_switch, bool rama_switch, const char *prog, int &anchorNt, int &anchorCt, int &iNt, int &iCt, float *coordNt, float *coordCt)
+static void find_loop_anchors(Macromolecule *mol, int ri, int rf, char chain, bool loops_switch, bool rama_switch, const char *prog, int &anchorNt, int &anchorCt, int &iNt, int &iCt, float *coordNt, float *coordCt)
 {
 	Chain *ch;
 	// Get residue indices of loop ends from main PDB (internal numeration)
-	if(loops_switch || rasp_switch)
+	if(loops_switch)
 	{
 		pdbIter *iter_chain = new pdbIter(mol);
 		pdbIter *iter_frag;
@@ -1260,7 +1254,6 @@ int main(int argc, char *argv[])
 	bool has_native = false; // Compute native loop energy (enat) if there exist native loop
 	bool bf_specified = false;
 	bool check_missingatoms = true; // Check missing atoms in "loops-processing mode" (it should be "false" in "bypass mode")
-	bool rasp_switch = false; // Set "true" to enable loop side-chains repacking with RASP
 	bool rama_switch = false; // Set "true" to activate Rama potential (added as bonding contribution to the selected "emodel" potential)
 	bool multiseq_switch = false; // Multiple sequences expected for loops...
 	bool loopenv_switch = false; // Consider only loop vs. environment energy in KORP models (-e 5 or 56)
@@ -1308,10 +1301,6 @@ int main(int argc, char *argv[])
 		SwitchArg MultiSeq("","multiseq", "Enable multiple sequences for loops (It does not work yet for SLOW energy models in korp). (default=disabled)", false);
 		cmd.add( MultiSeq );
 
-		/* Removed 2024
-		SwitchArg RASP("","rasp", "Enable loop side-chains repacking with RASP (default=disabled)", false);
-		cmd.add( RASP );
-        */
 		SwitchArg SkipMissingAtoms("","skip_missingatoms", "Disable missing atoms checks. It may be used with \"bypass mode\". (default=disabled)", false);
 		cmd.add( SkipMissingAtoms );
 
@@ -1544,7 +1533,7 @@ int main(int argc, char *argv[])
 		allmaps = load_rama_potential(ramafile,rama_model,prog,size);
 
 	// Selecting appropriate atomic model (Coarse-Graining model) for selected energy model
-	cgmodel = select_cgmodel(emodel,map,rasp_switch);
+	cgmodel = select_cgmodel(emodel,map);
 
 
 	// N,CA,C  Conditions
@@ -1783,15 +1772,7 @@ int main(int argc, char *argv[])
 				delete loopsrmsd;
 			}
 
-			// Selecting the appropriate CG-model for the loops:
-			if(rasp_switch) // Re-packing loop side-chains with RASP
-			{
-				// N,CA,C selection
-				if(debug)
-					printf( "%s> Selecting N, CA and C loops atoms\n", prog );
-				loops = loopsr->select_cpy(ncac2);
-			}
-			else // Energy computation
+			// Selecting the appropriate CG-model for the loops (energy computation):
 			{
 				switch(emodel)
 				{
@@ -2302,7 +2283,7 @@ int main(int argc, char *argv[])
 		float coordNt[18]; // Coordinates of the 6 Nt atoms (anchorNt-1 + anchorNt)
 		float coordCt[18]; // Coordinates of the 6 Ct atoms (anchorCt + anchorCt+1)
 
-		find_loop_anchors(mol, ri, rf, chain, loops_switch, rasp_switch, rama_switch, prog, anchorNt, anchorCt, iNt, iCt, coordNt, coordCt);
+		find_loop_anchors(mol, ri, rf, chain, loops_switch, rama_switch, prog, anchorNt, anchorCt, iNt, iCt, coordNt, coordCt);
 
 		// RMSD COMPUTATION
 		float *rmsds; // RMSDs array
@@ -2329,11 +2310,6 @@ int main(int argc, char *argv[])
 
 		if(rmsd_switch || rmsdfile_switch) // Current loop coordinates not required anymore
 			free(coordloopsrmsd);
-
-
-		// **************
-		// New RASP stuff
-		// **************
 
 
 		//
@@ -2979,18 +2955,8 @@ int main(int argc, char *argv[])
 				break;
 			}
 			default:
-				if(!rasp_switch)
-				{
-					fprintf(stdout,"Please, select a valid Energy model! emodel= %d\n",emodel);
-					exit(0);
-				}
-
-				if(loops_switch)
-					for(int n=0; n<nloops; n++) // Screen loops
-						energies[n] = 0.0; // Zero energy by default
-				else
-					energy = 0.0; // Zero energy by default
-				break;
+				fprintf(stdout,"Please, select a valid Energy model! emodel= %d\n",emodel);
+				exit(0);
 			}
 		}
 		delete mol;

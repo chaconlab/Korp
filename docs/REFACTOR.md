@@ -85,6 +85,7 @@ chaconlib.
 | Command-line parser | 2026-12-29 | `#include <cli/CmdLine.h>` and link `chacon::cli` in both programs |
 | Shared code compiled from chaconlib | 2026-12-11, 2026-12-21, 2026-12-22 | The libraries, the `pdb` utility and chaconlib's `libkorp` |
 | GMM maps removed | 2027-01-02 | Gaussian mixture code deleted from `korp` and from `libkorp`, and with it the Armadillo dependency and the options `--ngauss`, `--fullgauss`, `--nkm`, `--nem`, `--dng`, `--nrep`, `--nres`, `--resigma` and `--gmm_*`. The binned map format is unchanged; a GMM map is refused with an error |
+| RASP leftovers removed | 2027-01-02 | `korpe`'s `--rasp` was commented out in 2024 with the `librasp2` call; the `rasp_switch` it set stayed, always false, in four places. It and its branches are gone; the command line and the output are unchanged. chaconlib's `librasp` and `librasp2` were deleted the same day |
 
 No float/double twin pair was merged into a template here, and `korpe`'s and `korp`'s `main()` are
 still long: the extractions above are the whole of it.
