@@ -1276,7 +1276,7 @@ int main(int argc, char *argv[])
 
 	// COMMAND-LINE PARSER:
 	using namespace TCLAP;
-	chacon::CmdLine cmd(argv[0],"   ", VERSION );
+	chacon::CmdLine cmd("korpe", "KORPE: energy evaluation of loops and structures", VERSION );
 	try {
 
 		printf("EXAMPLES: \n"

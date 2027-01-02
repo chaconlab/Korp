@@ -58,7 +58,7 @@ A default build writes into the tracked `sbg/bin` and overwrites the shipped
 | `KORP_BUILD_PDBTOOL` | `ON` | Also build the `pdb` utility, from chaconlib's `apps/pdb` |
 | `KORP_BUILD_KORP` | `ON` | Also build the `korp` potential-map builder |
 | `KORP_BIN_DIR` | `sbg/bin` | Where the executables are written. The default is the tracked directory, so point it at a scratch dir to keep the shipped binaries untouched |
-| `KORP_CHACONLIB_TAG` | `6ab147a7ac5ec0e094f56f67d1713d628927c6dd` | chaconlib commit or tag to build against |
+| `KORP_CHACONLIB_TAG` | `d5fb9f939ea4980ff6b8342b172fbb4d94b80144` | chaconlib commit or tag to build against |
 | `FETCHCONTENT_SOURCE_DIR_CHACONLIB` | unset | Use a local chaconlib checkout instead of cloning one |
 | `CMAKE_BUILD_TYPE` | `Release` | CMake's own Release flags are cleared, because `-DNDEBUG` would disable `assert()`; every flag comes from the per-target lists in `CMakeLists.txt` |
 
