@@ -62,7 +62,7 @@ endif()
 
 # --- what KORP builds -------------------------------------------------------
 option(KORP_BUILD_PDBTOOL "Also build the pdb utility (chaconlib apps/pdb)" ON)
-option(KORP_BUILD_KORP "Build korp, the potential-map builder (needs Armadillo 7.960 to 9.x)" ON)
+option(KORP_BUILD_KORP "Build korp, the potential-map builder" ON)
 set(KORP_BIN_DIR "${CMAKE_SOURCE_DIR}/sbg/bin" CACHE PATH
     "Where the executables are written (the old makefiles wrote to sbg/bin)")
 
@@ -76,7 +76,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${KORP_BIN_DIR}")
 
 # --- chaconlib: the shared code ---------------------------------------------
-set(KORP_CHACONLIB_TAG "539136d488f83b783d9142ee6c26ee6bcec636a8" CACHE STRING "chaconlib commit or tag to build against")
+set(KORP_CHACONLIB_TAG "1ee20300912646683a4a1a65e1830fd4a3f7addc" CACHE STRING "chaconlib commit or tag to build against")
 include(FetchContent)
 FetchContent_Declare(chaconlib
   GIT_REPOSITORY https://github.com/chaconlab/chaconlib.git
@@ -136,26 +136,17 @@ endif()
 # the flags below, and so does this target. libsas is built here with the
 # flags of its old Release_gcc makefile (without -U_FORTIFY_SOURCE, as in
 # every chaconlab migration: the libpdb overflow that needed it is fixed).
-#   Armadillo: korp_gmm.cpp uses gmm_full (Armadillo >= 7.960) and the
-#   sort_index(X, 0/1) form that Armadillo 10 removed, so 7.960 to 9.x.
 # ---------------------------------------------------------------------------
 if(KORP_BUILD_KORP)
-  find_path(KORP_ARMADILLO_INCLUDE_DIR armadillo)
-  find_library(KORP_ARMADILLO_LIB armadillo)
-  if(NOT KORP_ARMADILLO_INCLUDE_DIR OR NOT KORP_ARMADILLO_LIB)
-    message(FATAL_ERROR "korp needs Armadillo 7.960 to 9.x (e.g. 'conda install -c conda-forge "
-                        "armadillo=9.900.5'); point CMake to it with -DCMAKE_PREFIX_PATH=<prefix>, "
-                        "or pass -DKORP_BUILD_KORP=OFF.")
-  endif()
   set(_libkorp "${CHACONLIB_SRC}/libkorp")
   add_library(korp_sas STATIC "${CHACONLIB_SRC}/libsas/sas.cpp")
   target_include_directories(korp_sas PRIVATE "${CHACONLIB_SRC}/libsas/include" "${CHACONLIB_SRC}")
   add_executable(korp "${CMAKE_SOURCE_DIR}/src/korp/korp.cpp"
-    "${_libkorp}/korp_core.cpp" "${_libkorp}/korp_gmm.cpp" "${_libkorp}/korp_io.cpp"
+    "${_libkorp}/korp_core.cpp" "${_libkorp}/korp_io.cpp"
     "${_libkorp}/korp_math.cpp" "${_libkorp}/korp_mem.cpp" "${_libkorp}/quicksort.cpp"
     "${_libkorp}/rtime.cpp")
   target_include_directories(korp PRIVATE "${CMAKE_SOURCE_DIR}/src/korp" "${_libkorp}"
-    "${CHACONLIB_SRC}" "${KORP_ARMADILLO_INCLUDE_DIR}")
+    "${CHACONLIB_SRC}")
   if(KORP_INTEL)
     target_compile_options(korp_sas PRIVATE -O3)
     target_compile_options(korp PRIVATE -g -O3 -inline-level=2 -qmkl=parallel -fopenmp)
@@ -167,8 +158,8 @@ if(KORP_BUILD_KORP)
     target_link_options(korp PRIVATE -fopenmp)
     set(_korp_name korp_gcc)
   endif()
-  # link order of the old makefile: armadillo pdb2 tools sas rt
-  target_link_libraries(korp PRIVATE ${KORP_ARMADILLO_LIB} pdb2 tools korp_sas chacon::cli rt)
+  # link order of the old makefile: pdb2 tools sas rt
+  target_link_libraries(korp PRIVATE pdb2 tools korp_sas chacon::cli rt)
   set_target_properties(korp PROPERTIES
     OUTPUT_NAME "${_korp_name}"
     RUNTIME_OUTPUT_DIRECTORY "${KORP_BIN_DIR}")

@@ -15,8 +15,7 @@ cmake --build build -j
 ```
 
 The executables land in `sbg/bin`: `korpe_gcc`, `korp_gcc` and `pdbtool_gcc` with GCC, `korpe`,
-`korp` and `pdb` with icpx. Pass `-DKORP_BUILD_KORP=OFF` to skip `korp` and its Armadillo
-requirement.
+`korp` and `pdb` with icpx. Pass `-DKORP_BUILD_KORP=OFF` to skip `korp`.
 
 ```bash
 sbg/bin/korpe_gcc --help
@@ -46,7 +45,6 @@ A default build writes into the tracked `sbg/bin` and overwrites the shipped
 | C++ compiler | every program | `g++` by default, `icpx` with `-DKORP_INTEL=ON` |
 | CMake >= 3.16 | the build | `cmake_minimum_required(VERSION 3.16)` |
 | git and network | the first configure | chaconlib arrives through CMake `FetchContent`, pinned to `KORP_CHACONLIB_TAG` |
-| Armadillo 7.960 to 9.x | `korp` only | `find_path(armadillo)` and `find_library(armadillo)`; `conda install -c conda-forge armadillo=9.900.5` and `-DCMAKE_PREFIX_PATH=<prefix>`, or `-DKORP_BUILD_KORP=OFF`. `korp_gmm.cpp` uses `gmm_full`, added in 7.960, and the `sort_index(X, 0/1)` form that Armadillo 10 removed |
 | OpenMP | `korp` | `-fopenmp` is always on, not an option |
 | Intel oneAPI (`icpx`, MKL) | the Intel flavor only | passes `-qmkl`; the GCC build needs no MKL, LAPACK or BLAS |
 | A KORP potential map | running `korpe` | not in this repository; korpm ships `pot/korp6Dv1.bin` and `pot/dunbrack.bin` as git-LFS objects |
@@ -58,9 +56,9 @@ A default build writes into the tracked `sbg/bin` and overwrites the shipped
 | `KORP_INTEL` | `OFF` | Build with `icpx` and `-qmkl`; the binaries lose the `_gcc` suffix. The configure fails if `icpx` is not found, or if the compiler CMake actually picked is not Intel |
 | `KORP_USE_ENV_FLAGS` | `OFF` | Honour `CXXFLAGS`/`CFLAGS`/`CPPFLAGS`/`LDFLAGS` from the shell. Off by default: an active conda environment exports `-march=native` there, and the old makefiles ignored it |
 | `KORP_BUILD_PDBTOOL` | `ON` | Also build the `pdb` utility, from chaconlib's `apps/pdb` |
-| `KORP_BUILD_KORP` | `ON` | Also build the `korp` potential-map builder, which pulls in the Armadillo requirement |
+| `KORP_BUILD_KORP` | `ON` | Also build the `korp` potential-map builder |
 | `KORP_BIN_DIR` | `sbg/bin` | Where the executables are written. The default is the tracked directory, so point it at a scratch dir to keep the shipped binaries untouched |
-| `KORP_CHACONLIB_TAG` | `539136d488f83b783d9142ee6c26ee6bcec636a8` | chaconlib commit or tag to build against |
+| `KORP_CHACONLIB_TAG` | `1ee20300912646683a4a1a65e1830fd4a3f7addc` | chaconlib commit or tag to build against |
 | `FETCHCONTENT_SOURCE_DIR_CHACONLIB` | unset | Use a local chaconlib checkout instead of cloning one |
 | `CMAKE_BUILD_TYPE` | `Release` | CMake's own Release flags are cleared, because `-DNDEBUG` would disable `assert()`; every flag comes from the per-target lists in `CMakeLists.txt` |
 
@@ -68,21 +66,21 @@ There is no `KORP_MPI`: Korp never had an MPI variant.
 
 ## Other flavors
 
-Intel oneAPI, with Armadillo available to CMake:
+Intel oneAPI:
 
 ```bash
 source /opt/intel/oneapi/setvars.sh
-cmake -S . -B build-intel -DKORP_INTEL=ON -DCMAKE_PREFIX_PATH=<armadillo-prefix>
+cmake -S . -B build-intel -DKORP_INTEL=ON
 cmake --build build-intel -j              # sbg/bin/korpe, korp, pdb
 ```
 
-Tested on 2026-12-23 with icpx 2026.2.1, MKL 2026.2 and Armadillo 9.900.5. It passes
+Tested on 2026-12-23 with icpx 2026.2.1 and MKL 2026.2. It passes
 `-fp-model=precise`: with the icpx default (`fast`) about 10 of every 1000 loop energies change,
 because rounding moves a value to the next bin of the map. With it `korpe` gives the g++ energies;
 `check.sh` still reports one case, `korpe_3cxm_rmsd`, for one RMSD that differs in the sixth
 decimal. The shipped `sbg/bin/korpe` (rebuilt on 2026-12-30) needs GLIBC 2.38 and the MKL 2026
 libraries (`libmkl_*.so.3`). Potential maps produced by `korp` agree with the g++ ones within
-0.0003. Complete Gaussian (`--ngauss`) maps were not tested.
+0.0003.
 
 Without network, or against a local chaconlib checkout:
 

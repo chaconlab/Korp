@@ -62,9 +62,7 @@ time korp 3DR200_TMall.txt --notest --nosas --idlen 5 --scrthr 0.5 --nthreads 1 
 */
 
 #include <iostream>
-#include <armadillo> // Armadillo linear algebra library (for GMM) http://arma.sourceforge.net/docs.html (documentation)
-using namespace arma; // Namespace for Armadillo linear algebra library
-#include <omp.h> // OpenMP is required by Multi-threaded Armadillo
+#include <omp.h> // PDBs are evaluated in parallel
 
 #include <stdio.h> // needed by some compilers
 #include <math.h>
@@ -73,7 +71,6 @@ using namespace arma; // Namespace for Armadillo linear algebra library
 #include "korp_io.h"
 #include "korp_mem.h"
 #include "korp_core.h"
-#include "korp_gmm.h"
 #include "quicksort.h"
 #include "libpdb/include/pdbIter.h"
 #include "rtime.h" // Real-timer (Santi's)
@@ -106,7 +103,6 @@ int verb = 0; // Verbose level
 int nintres; // Number of interacting residues (to convert "aas" array into "iaa" array)
 int nintfra; // Number of interacting frames (some residues would be mapped together)
 size_t contblock = 10000; // Number of contacts that are re-allocated at a time.
-int datablock = 10000; // Chunk of data for GMM memory reallocation (Warning: Do not reach 100000, otherwise it takes very much memory at start)
 int nr = 11; // Number of radial bins
 int idlen = 4; // PDB-ID name length convention... (4 in general, 5 for 3DR bench, or 7 for CASPs)
 int scrcol = 7; // PDB score column in input file (eg. 7 is GDT-TS score)
@@ -122,13 +118,7 @@ int nonbonding2 = 6; // Sequential separation between consecutive residues upper
 int pbar = 100000; // Number of points explored per progress-bar update (depends on method)
 int pblen = 60; // Progress-bar length
 int reference_stats = 0; // Values >0 output some statistics about reference maps (only during potential map generation stage)
-int ngauss = 10; // Number of gaussians for GMM
-int nthreads = 0; // Number of threads for GMM (=0 uses the maximum available)
-int nkm = 10; // Number of K-Means steps
-int nem = 5; // Number of Expectation Maximization steps (Maximum-Likelihood)
-int dngauss = 1; // Number of gaussians increment (delta)
-int nrepeats = 1; // Number of repeats
-int nre = 0; // Number of resamples for GMM (0= disabled)
+int nthreads = 0; // Number of threads to evaluate PDBs (=0 uses the maximum available)
 int bonding_thr = 9; // Number of residues limit to consider bonding interactions (greater values will be non-bonding)
 int selected_sas = 0; // Minimal (+) or Maximal (-) Solvent Accessible Surface to consider contacts (=0 for all)
 unsigned int seed; // random number generator seed
@@ -143,7 +133,6 @@ float sippl_sigma = 0.0; // Sippl's sigma (see Robertson and Varani 2007) (=0 di
 float adc_cutoff = 5.0; // ADC's inter-atomic distance cutoff to consider contact between residues i and j [Angstroms, A].
 float wxy = 1.0; // Weight factor for xy interaction
 float better_targets = 0.0; // Threshold to show target ids with better score than such value
-float resigma = 0.2; // Re-sampling sigma for GMM (normal distribution)
 float izero = 0.0; // interaction specific zero ("xy")
 float tzero = 0.0; // not-specific zero ("all")
 float dist2small = 0.5; // Too-small inter-CA distance
@@ -180,12 +169,6 @@ bool adc_switch = false; // Set "true" to check interactions using ADC (Atom Dis
 bool other_reference = false; // Other Reference philosophy (20 different references model)
 bool wxy_switch = false; // Set true to enable XY interaction optimization
 bool wmap_switch = false; // It is true if a Weights Map is input
-bool fullgauss = false; // Set either true or false for using Full (asymmetric) or Diagonal (spherical) Gaussian functions in the GMM
-bool gmm_switch = false; // Set true to enable the GMM Fest...
-bool gmm_resample = false; // Set true to enable the GMM resampling stuff (either observables or logp)
-bool gmm_obs = false; // Set true to enable "observables" map, otherwise "logp" maps.
-bool gmm_logp = false; // Set true to enable direct logp goodness-of-fit evaluation.
-bool gmm_tryall = false; // Set true to force reaching --ngauss during determination of the best number of gaussians. (Default=disabled)", false);
 bool normbydist = true; // Normalize energies by distance shell if true (OrderAVE's "hidden" normalization)
 bool normref = true; // Reference state normalization switch, i.e. considering p_ref=1 in Ln(p_obs/p_ref)
 
@@ -237,32 +220,8 @@ void parseOptions(int argc, char** argv)
         cmd.add( Stride );
         ValueArg<float> BetterTargets("","better_targets", "Show target ids with better score than this value (Default=disabled)",false,0.5,"float");
         cmd.add( BetterTargets );
-        ValueArg<float> ReSigma("","resigma", "Re-sampling sigma for GMM (normal distribution) (Default=0.2)",false,0.2,"float");
-        cmd.add( ReSigma );
-        ValueArg<int> Nres("","nres", "Number of random re-samples for GMM. See --resigma option to define the sigma of the normal distribution. (Default=disabled).",false,0,"int");
-        cmd.add( Nres );
-        ValueArg<int> Nrep("","nrep", "Number of repeats to determine the best number of gaussians in GMM screening (Default=1).",false,1,"int");
-        cmd.add( Nrep );
-        ValueArg<int> Dngauss("","dng", "Delta (increment) of the Number of gaussians. Set >0 to enable GMM screening to determine the best number of gaussians. (Default=disabled).",false,0,"int");
-        cmd.add( Dngauss );
-        ValueArg<int> Nem("","nem", "Number of Expectation Maximization steps in GMM (Default=5).",false,5,"int");
-        cmd.add( Nem );
-        ValueArg<int> Nkm("","nkm", "Number of K-Means steps in GMM (Default=10).",false,10,"int");
-        cmd.add( Nkm );
-        SwitchArg FullGauss("","fullgauss", "Use Full (asymmetric, slower but more accurate) Gaussians in the GMM. By default, Diagonal (spherical) ones will be used.", false);
-		cmd.add( FullGauss );
-        ValueArg<int> NThreads("","nthreads", "Number of threads used (for GMM), all available (set using: export OMP_NUM_THREADS=N) by default.",false,0,"int");
+        ValueArg<int> NThreads("","nthreads", "Number of threads used to evaluate PDBs, all available (set using: export OMP_NUM_THREADS=N) by default.",false,0,"int");
         cmd.add( NThreads );
-        ValueArg<int> NGauss("","ngauss", "Number of gaussians for GMM. Set >0 to enable GMMs stuff. (Default=disabled)",false,0,"int");
-        cmd.add( NGauss );
-        SwitchArg TryAll("","gmm_tryall", "Enable to force reaching --ngauss during determination of the best number of gaussians. (Default=disabled)", false);
-		cmd.add( TryAll );
-        SwitchArg GMMresample("","gmm_resample", "Enable GMM resampling into classic binned maps.", false);
-		cmd.add( GMMresample );
-        SwitchArg LogP("","gmm_logp", "Enable average Log(P) as goodness-of-fit to get the best GMM among repetitions. It's grid independent and it overrides --gmm_obs and defaults. (Default=disabled)", false);
-		cmd.add( LogP );
-        SwitchArg GMMobs("","gmm_obs", "Enable GMM resampling into observables, otherwise log(p) maps will be used instead.", false);
-		cmd.add( GMMobs );
 
         ValueArg<std::string> WMap("w","wmap", "Weight factors for potential map.",false,"map","string");
         cmd.add( WMap );
@@ -452,27 +411,6 @@ void parseOptions(int argc, char** argv)
         	wxy_switch = true; // Set true to enable XY interaction optimization
     	strcpy(wmap_file,((temp=WMap.getValue()).c_str())); // Gets weights map file name
     	wmap_switch = WMap.isSet(); // true if weights map are introduced
-        ngauss = NGauss.getValue(); // Number of gaussians for GMM
-        fullgauss = FullGauss.getValue(); //True or false to use Full (asymmetric) or Diagonal (spherical) Gaussians in the GMM
-        nkm = Nkm.getValue(); // Number of K-Means steps in GMM
-        nem = Nem.getValue(); // Number of Expectation Maximization steps in GMM (Maximum-Likelihood)
-        resigma = ReSigma.getValue(); // Re-sampling sigma for GMM (normal distribution)
-        nre = Nres.getValue(); // Number of resamples for GMM
-        dngauss = Dngauss.getValue(); // Number of gaussians increment (delta)
-        if(dngauss == 0 )
-        	dngauss = ngauss; // Constant predefined number of gaussians (according to ngauss)
-        nrepeats = Nrep.getValue(); // Number of repeats
-        if(nrepeats <= 0)
-        	nrepeats = 1; // the minimum valid value!
-        if(ngauss>0)
-        	gmm_switch = true;
-        gmm_resample = GMMresample.getValue();
-        gmm_logp = LogP.getValue();
-        if(gmm_logp)
-        	gmm_obs = false;
-        else
-        	gmm_obs = GMMobs.getValue();
-        gmm_tryall = TryAll.getValue();
 
         if(Stride.isSet())
         {
@@ -511,7 +449,7 @@ void parseOptions(int argc, char** argv)
 		if(nthreads>omp_get_max_threads() != nthreads == 0)
 			nthreads = omp_get_max_threads();
 		omp_set_num_threads(nthreads); // Set the number of OpenMP threads to be used
-		fprintf(stderr,"parseOptions> Using %d threads from %d available for GMM.\n",nthreads,omp_get_max_threads());
+		fprintf(stderr,"parseOptions> Using %d threads from %d available.\n",nthreads,omp_get_max_threads());
 
     	strcpy(scells,((temp=NCells.getValue()).c_str())); // Gets array with number of cells per shell
     	int nncells = 1;
@@ -694,10 +632,6 @@ int main(int argc, char **argv)
 	printf("%s> EXAMPLES:\n"
 			"\t To compute statistics for some other potential using \"--colbypass\" option:\n"
 			"\t korp Rosetta41_TMall.txt --idlen 4 --colbypass 27 --notest --nosas -o dfire\n"
-			"\t To compute pure GMM potential from contacts library:\n"
-			"\t korp asdf -l Pisces2A50c16f10_cont.bin --disk -d 3 --nr 10 -n 20 --ngauss 3 --nkm 10 --nem 10 -o test_3Dr10n20g3\n"
-			"\t To compute energies from a pure GMM potential:\n"
-			"\t korp casp11dcsel20_TMall.txt --idlen 7 --scrthr 0.5 --noenergy --notest --nosas  -m ~/korp/pisces2Aid50/testAll_3Dr10n20g3_map.bin -o testAll_3Dr10n20g3 --ngauss 1\n"
 			"%s>\n",prog,prog);
 
 //	// Reads the STRIDE program (Secondary Structure) output file. Returns the number of residues read. (automatic memory allocation)
@@ -774,9 +708,9 @@ int main(int argc, char **argv)
 			exit(1);
 		}
 
-		// Read header data into map file (common to Binned maps and GMM)
+		// Read header data into map file
 		float dummybf;
-		readMapHeader(f_map, &dimensions, &cutoff, &frame_model, &nonbonding, &nonbonding2, &dummybf, &ngauss, &fullgauss, &use_ji, &each_bonding);
+		readMapHeader(f_map, &dimensions, &cutoff, &frame_model, &nonbonding, &nonbonding2, &dummybf, &use_ji, &each_bonding);
 
 		maxr = cutoff; // Maximum value of Rab
 
@@ -788,11 +722,8 @@ int main(int argc, char **argv)
 		if(!bf_specified) // use file's bonding_factor if parser's bonding_factor was not provided
 			bonding_factor = dummybf; // map's bonding factor
 
-        if(ngauss>0)
-        	gmm_switch = true;
-
-		fprintf(stdout,"%s> dimensions= %d  cutoff= %.3f  Frame model %d  nb= %d  nb2= %d  use_bonding= %d  bonding_factor= %.3f  ngauss= %d  fullgauss= %d  useJI= %d  each_bonding= %d found in %s map.\n",
-				prog, dimensions, cutoff, frame_model, nonbonding, nonbonding2, use_bonding, bonding_factor, ngauss, fullgauss, use_ji, each_bonding, map_file);
+		fprintf(stdout,"%s> dimensions= %d  cutoff= %.3f  Frame model %d  nb= %d  nb2= %d  use_bonding= %d  bonding_factor= %.3f  useJI= %d  each_bonding= %d found in %s map.\n",
+				prog, dimensions, cutoff, frame_model, nonbonding, nonbonding2, use_bonding, bonding_factor, use_ji, each_bonding, map_file);
 		initFrames(frame_model, &mapping); // Frame model initialization
 
 		// Get raw meshes from binary FILE (automatic memory allocation)
@@ -1443,16 +1374,9 @@ int main(int argc, char **argv)
 	maps6D = (float *********) malloc( sizeof(float ********) * nslices);
 	// Order_AVE's 4D maps have the same dimensionality as 6D maps... using them!
 
-	// Statistics of the number of gaussians (if screening enabled)
-	int *avg_ng;
-	avg_ng = (int *) malloc( sizeof(int) * (nft*nft * nintfra*nintfra * nslices + nft*nft*nslices) );
 
 	fprintf(stdout,"%s> nslices= %d  nsmaps= %d\n",prog,nslices,nsmaps);
 
-	field<gmm_diag> refgmmd(nft*nft, nslices); // Using Armadillo's "Fields" to store Diagonal GMMs
-	field<gmm_full> refgmmf(nft*nft, nslices); // Using Armadillo's "Fields" to store Full GMMs
-	field<gmm_diag> gmmd(nft*nft, nintfra*nintfra, nslices); // Using Armadillo's "Fields" to store Diagonal GMMs
-	field<gmm_full> gmmf(nft*nft, nintfra*nintfra, nslices); // Using Armadillo's "Fields" to store Full GMMs
 
 	float dab; // Alpha or Beta angles increment (Order_AVE)
 
@@ -1550,9 +1474,9 @@ int main(int argc, char **argv)
 				}
 			}
 
-			// Write header data into map file (common to Binned maps and GMM)
-			writeMapHeader(f_map,dimensions,cutoff,frame_model,nonbonding,nonbonding2,bonding_factor,ngauss,fullgauss,use_ji,each_bonding);
-			fprintf(stdout,"writeMapHeader> dimensions= %d  cutoff= %f  frame_model= %d  nonbonding=%d  nonbonding2= %d  bonding_factor= %f  ngauss= %d  fullgauss=%d  use_ji=%d  each_bonding=%d\n",dimensions,cutoff,frame_model,nonbonding,nonbonding2,bonding_factor,ngauss,fullgauss,use_ji,each_bonding);
+			// Write header data into map file
+			writeMapHeader(f_map,dimensions,cutoff,frame_model,nonbonding,nonbonding2,bonding_factor,use_ji,each_bonding);
+			fprintf(stdout,"writeMapHeader> dimensions= %d  cutoff= %f  frame_model= %d  nonbonding=%d  nonbonding2= %d  bonding_factor= %f  use_ji=%d  each_bonding=%d\n",dimensions,cutoff,frame_model,nonbonding,nonbonding2,bonding_factor,use_ji,each_bonding);
 
 			if(dimensions != 4) // Non Order_AVE
 			{
@@ -1712,38 +1636,35 @@ int main(int argc, char **argv)
 			int *******xyallmap=NULL;  // Non-bonding: 2D xy-frame-type + Map of observations (technically 4D, but truly 6D = r(1D)+thetaA,psiA(2D)+thetaA,psiA(2D)+chi(1D)) (aminoacid type independent)
 			xyallmap = (int *******) malloc( sizeof(int ******) * nslices);
 
-			if(!gmm_switch || gmm_resample || !gmm_logp) // Bin-maps stuff only if no GMMs or if GMM-Resampling or not GMM-LogP
+			smap = 0;
+			if(dimensions==6 || dimensions==4)
 			{
-				smap = 0;
-				if(dimensions==6 || dimensions==4)
+				for(int s=0; s<nslices; s++)
 				{
-					for(int s=0; s<nslices; s++)
-					{
-						xyallmap[s] = NULL; // required for further memory allocation
-						initMap6D(&xyallmap[s],nft);  // Non-bonding nft x nft allmap
-						if(dimensions==4)
-							for(int x=0; x<nft; x++)
-								for(int y=0; y<nft; y++) // AP and PA
-									smap += initMap(&xyallmap[s][x][y], nr, ncells[0], nchis);  // Non-bonding initialize 4D map for all contacts (reference, aa-independent)
-						else
-							for(int x=0; x<nft; x++)
-								for(int y=0; y<nft; y++) // AP and PA
-									smap += initMap(&xyallmap[s][x][y], meshes, nr);  // Non-bonding initialize 6D map for all contacts (reference, aa-independent)
-					}
-				}
-				else
-				{
-					for(int s=0; s<nslices; s++)
-					{
-						xyallmap3D[s] = NULL; // required for further memory allocation
-						initMap3D(&xyallmap3D[s],nft); // nft x nft allmap3D
+					xyallmap[s] = NULL; // required for further memory allocation
+					initMap6D(&xyallmap[s],nft);  // Non-bonding nft x nft allmap
+					if(dimensions==4)
 						for(int x=0; x<nft; x++)
 							for(int y=0; y<nft; y++) // AP and PA
-								smap += initMap(&xyallmap3D[s][x][y], meshes, nr); // initialize all 3D map
-					}
+								smap += initMap(&xyallmap[s][x][y], nr, ncells[0], nchis);  // Non-bonding initialize 4D map for all contacts (reference, aa-independent)
+					else
+						for(int x=0; x<nft; x++)
+							for(int y=0; y<nft; y++) // AP and PA
+								smap += initMap(&xyallmap[s][x][y], meshes, nr);  // Non-bonding initialize 6D map for all contacts (reference, aa-independent)
 				}
-				tsmap += smap;
 			}
+			else
+			{
+				for(int s=0; s<nslices; s++)
+				{
+					xyallmap3D[s] = NULL; // required for further memory allocation
+					initMap3D(&xyallmap3D[s],nft); // nft x nft allmap3D
+					for(int x=0; x<nft; x++)
+						for(int y=0; y<nft; y++) // AP and PA
+							smap += initMap(&xyallmap3D[s][x][y], meshes, nr); // initialize all 3D map
+				}
+			}
+			tsmap += smap;
 
 			fprintf(stderr,"%s> Filling 6D all-observations map... ",prog);
 			long ninter = 0; // Number of interactions
@@ -1767,85 +1688,56 @@ int main(int argc, char **argv)
 			int *******xyaamaps3D; // 2D xy-frame-type + 6D Integer Maps for the 20x20 (400) asymmetric interactions (each aamaps3D[i][j] will contain a complete 3D map)
 			xyaamaps3D = (int *******) malloc( sizeof(int *******) * nslices);
 
-			//
-			// GMM input data (observations)
-			//
-			field<mat> data; // Using Armadillo's "Fields" to store multi-dimensional "Mat"
-			int ***ndata; // Matrix with the Number of data for each interaction frame and residue type (required for GMM dynamic memory allocation)
-			if(gmm_switch)
-			{
-				fprintf(stderr,"Allocating %d-D GMM data...\n",dimensions);
-				data.set_size(nft*nft, nintfra*nintfra, nslices); // Using Armadillo's "Fields" to store multi-dimensional "Mat"
-
-				ndata = (int ***) malloc( sizeof(int **) * nslices);
-				for(int s=0; s < nslices; s++)
-				{
-					ndata[s] = (int **) malloc( sizeof(int *) * nft*nft);
-					for(int xy=0; xy < nft*nft; xy++)
-					{
-						ndata[s][xy] = (int *) malloc( sizeof( int ) * nintfra*nintfra);
-						for(int ij=0; ij < nintfra*nintfra; ij++)
-						{
-							data(xy, ij, s) = mat(dimensions, 1, fill::zeros); // Allocating the first data element
-							ndata[s][xy][ij] = 0; // Zero initialization of Number of data matrix for each interaction frame and residue type
-						}
-					}
-				}
-				fprintf(stderr,"Data for GMM learning was allocated!\n");
-			}
 
 			// Reading contacts
 			smap = 0;
 			if(disk_switch) // if contacts are read from disk on-the-fly
 			{
-				if(!gmm_switch || gmm_resample || !gmm_logp) // Bin-maps stuff only if no GMMs or if GMM-Resampling or not GMM-LogP
+				// Allocate and initialize 6D integer maps that contain the contacts (for both 3D and 6D)
+				if(dimensions == 6 || dimensions == 4)
 				{
-					// Allocate and initialize 6D integer maps that contain the contacts (for both 3D and 6D)
-					if(dimensions == 6 || dimensions == 4)
+					for(int s=0; s<nslices; s++)
 					{
-						for(int s=0; s<nslices; s++)
-						{
-							xyaamaps[s] = NULL; // required for memory allocation
-							initMap8D(&xyaamaps[s],nft);  // Non-bonding 2D xy-frame-type initialization
-
-							for(int x=0; x<nft; x++)
-								for(int y=0; y<nft; y++) // AP and PA
-								{
-									initMap6D(&xyaamaps[s][x][y],nintfra);
-
-									if(dimensions==4)
-										for(int i=0; i<nintfra; i++)
-											for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
-												smap += initMap(&xyaamaps[s][x][y][i][j], nr, ncells[0], nchis); // allocate/initialize i-j map
-									else
-										for(int i=0; i<nintfra; i++)
-											for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
-												smap += initMap(&xyaamaps[s][x][y][i][j], meshes, nr); // allocate/initialize i-j map
-								}
-						}
-						tsmap += smap;
-						printf("%s> Total size of the 210+1 non-redundant pairwise 6D-maps = %ld bytes (%.1f MB)\n",prog,tsmap,(float)tsmap/pow(2,20));
-					}
-					else // 3D
-					{
-						for(int s=0; s<nslices; s++)
-						{
-							xyaamaps3D[s] = NULL; // required for memory allocation
-							initMap3D(&xyaamaps3D[s],nft); // 2D xy-frame-type initialization
+						xyaamaps[s] = NULL; // required for memory allocation
+						initMap8D(&xyaamaps[s],nft);  // Non-bonding 2D xy-frame-type initialization
 
 						for(int x=0; x<nft; x++)
 							for(int y=0; y<nft; y++) // AP and PA
 							{
-								initMap3D(&xyaamaps3D[s][x][y],nintfra); // 8D Map initialization: 20x20 (2D) + r(1D) + thetaA,psiA(2D)
+								initMap6D(&xyaamaps[s][x][y],nintfra);
 
-								for(int i=0; i<nintfra; i++)
-									for(int j=0; j<nintfra; j++)
-										smap += initMap(&xyaamaps3D[s][x][y][i][j], meshes, nr); // allocate/initialize i-j map
+								if(dimensions==4)
+									for(int i=0; i<nintfra; i++)
+										for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
+											smap += initMap(&xyaamaps[s][x][y][i][j], nr, ncells[0], nchis); // allocate/initialize i-j map
+								else
+									for(int i=0; i<nintfra; i++)
+										for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
+											smap += initMap(&xyaamaps[s][x][y][i][j], meshes, nr); // allocate/initialize i-j map
 							}
-						}
-						tsmap += smap;
-						printf("%s> Total size of the 400+1 pairwise 3D-maps = %ld bytes (%.1f MB)\n",prog,tsmap,(float)tsmap/pow(2,20));
 					}
+					tsmap += smap;
+					printf("%s> Total size of the 210+1 non-redundant pairwise 6D-maps = %ld bytes (%.1f MB)\n",prog,tsmap,(float)tsmap/pow(2,20));
+				}
+				else // 3D
+				{
+					for(int s=0; s<nslices; s++)
+					{
+						xyaamaps3D[s] = NULL; // required for memory allocation
+						initMap3D(&xyaamaps3D[s],nft); // 2D xy-frame-type initialization
+
+					for(int x=0; x<nft; x++)
+						for(int y=0; y<nft; y++) // AP and PA
+						{
+							initMap3D(&xyaamaps3D[s][x][y],nintfra); // 8D Map initialization: 20x20 (2D) + r(1D) + thetaA,psiA(2D)
+
+							for(int i=0; i<nintfra; i++)
+								for(int j=0; j<nintfra; j++)
+									smap += initMap(&xyaamaps3D[s][x][y][i][j], meshes, nr); // allocate/initialize i-j map
+						}
+					}
+					tsmap += smap;
+					printf("%s> Total size of the 400+1 pairwise 3D-maps = %ld bytes (%.1f MB)\n",prog,tsmap,(float)tsmap/pow(2,20));
 				}
 
 				fprintf(stdout,"%s> Filling all %dD maps from disk on-the-fly... for %d-dimensions\n",prog,dimensions,dimensions);
@@ -1856,7 +1748,6 @@ int main(int argc, char **argv)
 				int i,j,s; // AA-type indices
 				long xy,ij; // Current index
 				contact mycontact; // Current contact
-				uword nxyij = 0;
 				long ncont = 0;
 
 				// Read all contacts from file
@@ -1915,69 +1806,17 @@ int main(int argc, char **argv)
 							nijr[i][j][ir] ++; // Counting the number of i-j-r contacts, regardless frame type
 						}
 
-						if(!gmm_switch || !gmm_logp) // Bin-maps stuff only if no GMMs or not GMM-LogP (not required for GMM-Resampling)
+						if(dimensions == 6) // 6D
+							xyaamaps[s][x][y][i][j][ir][ meshes[ir]->icell[ita]+ipa ][ meshes[ir]->icell[itb]+ipb ][ic] ++; // Increase counter in 6D contact space
+						else if(dimensions == 4) // 4D
+							xyaamaps[s][x][y][i][j][ir][ita][itb][ic] ++; // Increase counter in 4D contact space
+						else // 3D
 						{
-							if(dimensions == 6) // 6D
-								xyaamaps[s][x][y][i][j][ir][ meshes[ir]->icell[ita]+ipa ][ meshes[ir]->icell[itb]+ipb ][ic] ++; // Increase counter in 6D contact space
-							else if(dimensions == 4) // 4D
-								xyaamaps[s][x][y][i][j][ir][ita][itb][ic] ++; // Increase counter in 4D contact space
-							else // 3D
-							{
-								xyaamaps3D[s][x][y][i][j][ir][ meshes[ir]->icell[ita]+ipa ] ++; // Increase counter in 3D contact space
-								if(use_ji)
-									xyaamaps3D[s+nsmaps][x][y][i][j][ir][ meshes[ir]->icell[itb]+ipb ] ++; // Increase counter in 3D contact space
-							}
+							xyaamaps3D[s][x][y][i][j][ir][ meshes[ir]->icell[ita]+ipa ] ++; // Increase counter in 3D contact space
+							if(use_ji)
+								xyaamaps3D[s+nsmaps][x][y][i][j][ir][ meshes[ir]->icell[itb]+ipb ] ++; // Increase counter in 3D contact space
 						}
 
-						if(gmm_switch) // Loading data for GMM
-						{
-							nxyij = ndata[s][xy][ij]; // this should be faster...
-
-							// Armadillo memory reallocation stuff
-							if(data(xy,ij,s).n_cols == nxyij) // Memory reallocation (if necessary)
-								data(xy,ij,s).resize(dimensions,nxyij+datablock);
-
-							if(dimensions == 6) // 6D
-							{
-								data(xy,ij,s).col(nxyij)[0] = mycontact.d;
-								data(xy,ij,s).col(nxyij)[1] = mycontact.thetaA;
-								data(xy,ij,s).col(nxyij)[2] = mycontact.psiA;
-								data(xy,ij,s).col(nxyij)[3] = mycontact.thetaB;
-								data(xy,ij,s).col(nxyij)[4] = mycontact.psiB;
-								data(xy,ij,s).col(nxyij)[5] = mycontact.chi;
-								ndata[s][xy][ij]++;
-							}
-							else if(dimensions == 4) // 4D
-							{
-								data(xy,ij,s).col(nxyij)[0] = mycontact.d;
-								data(xy,ij,s).col(nxyij)[1] = mycontact.thetaA;
-								data(xy,ij,s).col(nxyij)[2] = mycontact.thetaB;
-								data(xy,ij,s).col(nxyij)[3] = mycontact.chi;
-								ndata[s][xy][ij]++;
-							}
-							else // 3D
-							{
-								// Data for Armadillo memory reallocation
-								if(data(xy,ij,s).n_cols == nxyij) // Memory reallocation (if necessary)
-								{
-									data(xy,ij,s).resize(dimensions,nxyij+datablock);
-									if(use_ji)
-										data(xy,ij,s+nsmaps).resize(dimensions,nxyij+datablock);
-								}
-								data(xy,ij,s).col(nxyij)[0] = mycontact.d;
-								data(xy,ij,s).col(nxyij)[1] = mycontact.thetaA;
-								data(xy,ij,s).col(nxyij)[2] = mycontact.psiA;
-								ndata[s][xy][ij]++;
-
-								if(use_ji)
-								{
-									data(xy,ij,s+nsmaps).col(nxyij)[0] = mycontact.d;
-									data(xy,ij,s+nsmaps).col(nxyij)[1] = mycontact.thetaB;
-									data(xy,ij,s+nsmaps).col(nxyij)[2] = mycontact.psiB;
-									ndata[s+nsmaps][xy][ij]++;
-								}
-							}
-						}
 						ninter++; // Counting considered interactions
 					}
 
@@ -1997,203 +1836,53 @@ int main(int argc, char **argv)
 				timer.stopTimer();
 				printf("Contacts reading time: %.3lf s\n",timer.getElapsedTime());
 
-				// Using Armadillo's "Fields" to store multi-dimensional "Mat"
-				field<mat> ref(nft*nft, nslices); // Refernece data (all IJ observables for a given XY pair of frames)
-				gmm_diag gmmd_dummy,gmmd_best; //
-				gmm_full gmmf_dummy,gmmf_best; //
-				int ng; // Current number of gaussians
 
-				// Gaussian Fest for XY and IJ interaction maps...
-				float gscore = 0.0;
-				float ****arma=NULL;  // Non-bonding "All" map 6D
-				float ****dummymapf=NULL;  // Dummy map
-				float **arma3D=NULL;  // Non-bonding "All" map 3D
-				float **dummymapf3D=NULL;  // Dummy map 3D
-
-				if(gmm_switch)
-				{
-					if(dimensions == 4) // 4D
-					{
-						initMap(&arma, nr, ncells[0], nchis); // allocate/initialize i-j map
-						initMap(&dummymapf, nr, ncells[0], nchis); // allocate/initialize dummy 6D float map
-					}
-					else // 3D or 6D
-					{
-						initMap(&arma, meshes, nr); // allocate/initialize i-j map
-						initMap(&dummymapf, meshes, nr); // allocate/initialize dummy 6D float map
-
-						// MON: 3D and 6D should be separated...shouldn't they?
-						initMap(&arma3D, meshes, nr); // allocate/initialize 3D i-j map
-						initMap(&dummymapf3D, meshes, nr); // allocate/initialize dummy 3D float map
-					}
-
-					// Resizing all input data (observations) to avoid memory waste
-					for(int s=0; s<nslices; s++)
-						for(xy=0; xy < nft*nft; xy++)
-							for(ij=0; ij < nintfra*nintfra; ij++)
-								data(xy, ij, s).resize(dimensions,ndata[s][xy][ij]);
-
-					if(fullgauss) // Full Gaussians
-						fprintf(stdout,"%s> Gaussian fest! Full Gaussians GMM\n",prog);
-					else // Diagonal Gaussians
-						fprintf(stdout,"%s> Gaussian fest! Diagonal Gaussians GMM\n",prog);
-
-					fprintf(stdout,"%s> %2s %2s %2s %2s %1s %3s %3s %10s %3s %8s %6s\n",prog,"x","y","i","j","s","aai","aaj","N","ng","GMMvsBin","t[s]");
-					fprintf(stdout,"%s> ----------------------------------------------------\n",prog);
-					for(int x=0; x<nft; x++)
-						for(int y=0; y<nft; y++) // AP and PA
-						{
-							xy = x*nft + y;
-
-							for(int i=0; i<nintfra; i++)
-								for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
-									for(int s=0; s<nslices; s++)
-								{
-									timer.startTimer(); // timer
-
-									char iname[5],jname[5];
-									resname_from_resnum(aas[i],iname);
-									resname_from_resnum(aas[j],jname);
-
-									ij = i*nintfra + j;
-
-
-									if(data(xy,ij,s).n_cols == 0)
-									{
-										fprintf(stderr,"Sorry, empty data matrix for GMM learning... n_cols= %d  ndata= %d\n",data(xy,ij,s).n_cols,ndata[s][xy][ij]);
-										fprintf(stderr,"%s> %2d %2d %2d %2d %1d %3s %3s %10d %3d %8.6f %6.2f\n",prog,x+1,y+1,i+1,j+1,s,iname,jname,data(xy,ij,s).n_cols,ng,gscore,timer.getElapsedTime());
-										fprintf(stderr,"Probably, some residue does not have current interaction frame. Skipping!\n");
-										continue;
-										// MON: this prevents saving and optimizing unvalid GMMs according to current frames mapping...
-									}
-
-									if(gmm_logp) // Average Log(P) goodness-of-fit
-									{
-										if(fullgauss) // Full Gaussians
-											gmmf(xy,ij,s) = optiGMMf(&ng, &gscore, data(xy,ij,s), ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall);
-										else
-											gmmd(xy,ij,s) = optiGMMd(&ng, &gscore, data(xy,ij,s), ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall);
-									}
-									else // Correlation-based goodness-of-fit (either observables or logP)
-									{
-										if(dimensions==3) // 3D
-										{
-											convertMap3D(xyaamaps3D[s][x][y][i][j], dummymapf3D, meshes, nr); // Compute Nobs(All)
-
-											if(fullgauss) // Full Gaussians
-												gmmf(xy,ij,s) = optiGMMf(&ng, &gscore, data(xy,ij,s), dummymapf3D, meshes, nr, br, ndata[s][xy][ij], ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma3D);
-											else // Diagonal Gaussians
-												gmmd(xy,ij,s) = optiGMMd(&ng, &gscore, data(xy,ij,s), dummymapf3D, meshes, nr, br, ndata[s][xy][ij], ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma3D);
-										}
-										else // 6D
-										{
-											// MON: DO THIS!
-											convertMap(xyaamaps[s][x][y][i][j], dummymapf, meshes, nr); // Compute Nobs(All)
-
-											if(fullgauss) // Full Gaussians
-												gmmf(xy,ij,s) = optiGMMf(&ng, &gscore, data(xy,ij,s), dummymapf, meshes, nr, br, ndata[s][xy][ij], ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma);
-											else // Diagonal Gaussians
-												gmmd(xy,ij,s) = optiGMMd(&ng, &gscore, data(xy,ij,s), dummymapf, meshes, nr, br, ndata[s][xy][ij], ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma);
-										}
-									}
-
-									if(ng==0) // If not valid GMM
-									{
-										fprintf(stderr,"Sorry, optiGMM did not obtain a valid GMM, forcing exit!\n");
-										exit(1);
-									}
-
-									timer.stopTimer();
-
-									// Showing gaussians
-									if(verb>0)
-									{
-										fprintf(stdout,"\n#Gauss %8s  %10s %10s %10s %10s %10s %10s\n","Weight","r[A]","ThetaA","PsiA","ThetaB","PsiB","Chi");
-										if(fullgauss) // Full Gaussians
-											gmm_show6D(gmmf(xy,ij,s),stdout);// Show all Full Gaussians found in the GMM
-										else // Diagonal Gaussians
-											gmm_show6D(gmmd(xy,ij,s),stdout);// Show all Diagonal Gaussians found in the GMM
-										gmmd(xy,ij,s).dcovs.print("Covariaces:");
-									}
-
-									// Saving i-j GMMS
-//										// Saving GMMs
-
-									if(gmm_resample)
-									{
-										if(fullgauss) // Full Gaussians
-											gmm2obs(gmmf(xy,ij,s), arma3D, ndata[s][xy][ij], br, meshes, nr, nre, resigma);
-										else // Diagonal Gaussians
-											gmm2obs(gmmd(xy,ij,s), arma3D, ndata[s][xy][ij], br, meshes, nr, nre, resigma);
-									}
-									else
-									{
-										// Saving GMMs
-										fprintf(stdout,"Dumping to disc xy-ij-s  xy= %d %d  ij= %d %d  s= %d  GMM\n",x,y,i,j,s);
-										if(fullgauss) // Full Gaussians
-											dumpGMMf(gmmf(xy, ij, s), f_map);
-										else // Diagonal Gaussians
-											dumpGMMd(gmmd(xy, ij, s), f_map);
-									}
-
-									fprintf(stdout,"%s> %2d %2d %2d %2d %1d %3s %3s %10d %3d %8.6f %6.2f\n",prog,x+1,y+1,i+1,j+1,s,iname,jname,data(xy,ij,s).n_cols,ng,gscore,timer.getElapsedTime());
-									avg_ng[nintfra*nintfra*nslices*xy + nintfra*nintfra*s + ij] = ng; // storing number of gaussians for statistics
-
-									// Joining all IJ data for a given XY into a reference data for such XY
-									ref(xy,s) = join_rows( ref(xy,s), data(xy,ij,s) );
-									data(xy, ij, s).reset();
-								}
-						}
-				}
 
 				// Reference map generation
-				if(!gmm_switch || gmm_resample || !gmm_logp) // Bin-maps stuff only if no GMMs or if GMM-Resampling or not GMM-LogP
+				smap = 0;
+				if(dimensions==3) //3D
 				{
-					smap = 0;
-					if(dimensions==3) //3D
+					fprintf(stdout,"%8ld contacts to fill %8d cells! %5.2f contacts/cell\n",ninter,tcells,(float)ninter/tcells);
+
+					smap += initMap(&allmap3Df, meshes, nr);
+					smap += initMap(&aamaps3Df, meshes, nr); // initialize 3D float map
+
+					for(int s=0; s<nslices; s++)
+						for(int x=0; x<nft; x++)
+							for(int y=0; y<nft; y++) // AP and PA
+								for(int i=0; i<nintfra; i++)
+									for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
+										accumulateMap3D(xyallmap3D[s][x][y], xyaamaps3D[s][x][y][i][j], meshes, nr);
+
+					fprintf(stderr,"%s> Computing 3D all-observations float map (aminoacid type independent) from 3D all-observations integer map.\n",prog);
+				}
+				else // 6D
+				{
+					// Allocate and initialize 6D float maps
+					if(dimensions == 4)
 					{
-						fprintf(stdout,"%8ld contacts to fill %8d cells! %5.2f contacts/cell\n",ninter,tcells,(float)ninter/tcells);
-
-						smap += initMap(&allmap3Df, meshes, nr);
-						smap += initMap(&aamaps3Df, meshes, nr); // initialize 3D float map
-
-						for(int s=0; s<nslices; s++)
-							for(int x=0; x<nft; x++)
-								for(int y=0; y<nft; y++) // AP and PA
-									for(int i=0; i<nintfra; i++)
-										for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
-											accumulateMap3D(xyallmap3D[s][x][y], xyaamaps3D[s][x][y][i][j], meshes, nr);
-
-						fprintf(stderr,"%s> Computing 3D all-observations float map (aminoacid type independent) from 3D all-observations integer map.\n",prog);
+						smap += initMap(&allmapf, nr, ncells[0], nchis); // allocate/initialize reference 6D float map
+						smap += initMap(&aamapsf, nr, ncells[0], nchis); // initialize 6D float map
 					}
-					else // 6D
+					else
 					{
-						// Allocate and initialize 6D float maps
-						if(dimensions == 4)
-						{
-							smap += initMap(&allmapf, nr, ncells[0], nchis); // allocate/initialize reference 6D float map
-							smap += initMap(&aamapsf, nr, ncells[0], nchis); // initialize 6D float map
-						}
-						else
-						{
-							smap += initMap(&allmapf, meshes, nr); // allocate/initialize reference 6D float map
-							smap += initMap(&aamapsf, meshes, nr); // initialize 6D float map
-						}
-
-						fprintf(stdout,"%8ld contacts to fill %8d cells! %5.2f contacts/cell\n",ninter,tcells6D,(float)ninter/tcells6D);
-
-						for(int s=0; s<nslices; s++)
-							for(int x=0; x<nft; x++)
-								for(int y=0; y<nft; y++) // AP and PA
-									for(int i=0; i<nintfra; i++)
-										for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
-											if(dimensions == 4) // 4D
-												accumulateMap(xyallmap[s][x][y], xyaamaps[s][x][y][i][j], nr, ncells[0], nchis);
-											else // 6D
-												accumulateMap(xyallmap[s][x][y], xyaamaps[s][x][y][i][j], meshes, nr);
-
-						fprintf(stderr,"%s> Converting %dD all-observations integer map (aminoacid type independent) into float %dD map.\n",prog,dimensions,dimensions);
+						smap += initMap(&allmapf, meshes, nr); // allocate/initialize reference 6D float map
+						smap += initMap(&aamapsf, meshes, nr); // initialize 6D float map
 					}
+
+					fprintf(stdout,"%8ld contacts to fill %8d cells! %5.2f contacts/cell\n",ninter,tcells6D,(float)ninter/tcells6D);
+
+					for(int s=0; s<nslices; s++)
+						for(int x=0; x<nft; x++)
+							for(int y=0; y<nft; y++) // AP and PA
+								for(int i=0; i<nintfra; i++)
+									for(int j=0; j<nintfra; j++) // non-redundant (i<=j for x!=y)
+										if(dimensions == 4) // 4D
+											accumulateMap(xyallmap[s][x][y], xyaamaps[s][x][y][i][j], nr, ncells[0], nchis);
+										else // 6D
+											accumulateMap(xyallmap[s][x][y], xyaamaps[s][x][y][i][j], meshes, nr);
+
+					fprintf(stderr,"%s> Converting %dD all-observations integer map (aminoacid type independent) into float %dD map.\n",prog,dimensions,dimensions);
 				}
 
 				for(int s=0; s<nslices; s++) // bonding / non-bonding (i+1, i+2, ...)
@@ -2202,560 +1891,365 @@ int main(int argc, char **argv)
 					{
 						int xy = x*nft + y;
 
-						if(!gmm_switch || gmm_resample || !gmm_logp) // Bin-maps stuff only if no GMMs or if GMM-Resampling or not GMM-LogP
+						if(verb > 0)
+							fprintf(stderr,"%s> Convert current XY Reference map into a float reference map.\n",prog);
+
+						// Convert current XY Reference map into a float reference map
+						if(dimensions==3) // 3D
 						{
-							if(verb > 0)
-								fprintf(stderr,"%s> Convert current XY Reference map into a float reference map.\n",prog);
 
-							// Convert current XY Reference map into a float reference map
-							if(dimensions==3) // 3D
+							aamaps3D = xyaamaps3D[s][x][y]; // loads the appropriate pointer into current "aamaps" (Observations)
+
+							convertMap3D(xyallmap3D[s][x][y], allmap3Df, meshes, nr); // Compute Nobs(All)
+
+
+							freeMap(xyallmap3D[s][x][y], meshes, nr); // All-N integer 3D map (allmap3D) not needed anymore
+						}
+						else // 6D
+						{
+							aamaps = xyaamaps[s][x][y]; // loads the appropriate pointer into current "aamaps" (Observations)
+
+							if(dimensions==4) // 4D
 							{
+								convertMap(xyallmap[s][x][y],allmapf, nr, ncells[0], nchis); // Convert 6D Integer map into an already initialized Float map
 
-								aamaps3D = xyaamaps3D[s][x][y]; // loads the appropriate pointer into current "aamaps" (Observations)
 
-								convertMap3D(xyallmap3D[s][x][y], allmap3Df, meshes, nr); // Compute Nobs(All)
-
-								// MON: may be "allmap3Df" used instead "dummymapf3D" here ???
-								if(gmm_switch && !gmm_obs) // required during Reference GMM generation
-									convertMap3D(xyallmap3D[s][x][y], dummymapf3D, meshes, nr); // Compute Nobs(All)
-
-								freeMap(xyallmap3D[s][x][y], meshes, nr); // All-N integer 3D map (allmap3D) not needed anymore
+								freeMap(xyallmap[s][x][y], nr, ncells[0], nchis); // All-N integer 6D map (allmap) not needed anymore
 							}
 							else // 6D
 							{
-								aamaps = xyaamaps[s][x][y]; // loads the appropriate pointer into current "aamaps" (Observations)
+								convertMap(xyallmap[s][x][y],allmapf, meshes, nr); // Convert 6D Integer map into an already initialized Float map
 
-								if(dimensions==4) // 4D
-								{
-									convertMap(xyallmap[s][x][y],allmapf, nr, ncells[0], nchis); // Convert 6D Integer map into an already initialized Float map
 
-									if(gmm_switch && !gmm_obs) // required during Reference GMM generation
-										convertMap(xyallmap[s][x][y],dummymapf, nr, ncells[0], nchis); // Convert 6D Integer map into an already initialized Float map
+								freeMap(xyallmap[s][x][y], meshes, nr); // All-N integer 6D map (allmap) not needed anymore
+							}
+						}
 
-									freeMap(xyallmap[s][x][y], nr, ncells[0], nchis); // All-N integer 6D map (allmap) not needed anymore
-								}
-								else // 6D
-								{
-									convertMap(xyallmap[s][x][y],allmapf, meshes, nr); // Convert 6D Integer map into an already initialized Float map
-
-									if(gmm_switch && !gmm_obs) // required during Reference GMM generation
-										convertMap(xyallmap[s][x][y],dummymapf, meshes, nr); // Convert 6D Integer map into an already initialized Float map
-
-									freeMap(xyallmap[s][x][y], meshes, nr); // All-N integer 6D map (allmap) not needed anymore
-								}
+						if(reference_stats > 0)
+						{
+							char xname[5], yname[5], kname[5];
+							int ****allmaps[20]; // Map of observations (technically 4D, but truly 6D = r(1D)+thetaA,psiA(2D)+thetaA,psiA(2D)+chi(1D)) (aminoacid type independent)
+							for(int j=0; j<nintfra; j++)
+							{
+								allmaps[j] = NULL;
+								initMap(&allmaps[j], meshes, nr); // initialize all 6D map
+								accumulateMap(allmaps[j], aamaps[i][j], meshes, nr); // Non-Bonding
 							}
 
-							if(reference_stats > 0)
+							// Average and Sigma computation
+							if(reference_stats==1)
 							{
-								char xname[5], yname[5], kname[5];
-								int ****allmaps[20]; // Map of observations (technically 4D, but truly 6D = r(1D)+thetaA,psiA(2D)+thetaA,psiA(2D)+chi(1D)) (aminoacid type independent)
-								for(int j=0; j<nintfra; j++)
+								double avg, sig;
+								fprintf(stderr,"Average and Sigma for each 20x reference map:\n");
+								fprintf(stderr,"%3s: %8s +- %6s (%8s +- %6s)\n", "AA", "Average", "Sigma", "NormAvg", "NormSig");
+								for(int k=0; k<nintfra; k++)
 								{
-									allmaps[j] = NULL;
-									initMap(&allmaps[j], meshes, nr); // initialize all 6D map
-									accumulateMap(allmaps[j], aamaps[i][j], meshes, nr); // Non-Bonding
+									resname_from_resnum(aas[k],yname);
+									avg = avgMap(allmaps[k], meshes, nr);
+									sig = sigMap(allmaps[k], meshes, nr, avg);
+									fprintf(stderr,"%3s: %8.3f +- %6.2f (%8.3f +- %6.3f)\n", yname, avg, sig, 1.0, sig/avg);
 								}
+								exit(0);
+							}
 
-								// Average and Sigma computation
-								if(reference_stats==1)
+							// Pearson's correlation of AA-wise references (20x)
+							if(reference_stats==2)
+							{
+								// Header row
+								resname_from_resnum(aas[y],yname);
+								fprintf(stderr,"Pearson's correlation of AA-wise references (20x):\n");
+								fprintf(stderr,"%4s ", "AA");
+								for(int k=0; k<nintfra; k++)
 								{
-									double avg, sig;
-									fprintf(stderr,"Average and Sigma for each 20x reference map:\n");
-									fprintf(stderr,"%3s: %8s +- %6s (%8s +- %6s)\n", "AA", "Average", "Sigma", "NormAvg", "NormSig");
-									for(int k=0; k<nintfra; k++)
-									{
-										resname_from_resnum(aas[k],yname);
-										avg = avgMap(allmaps[k], meshes, nr);
-										sig = sigMap(allmaps[k], meshes, nr, avg);
-										fprintf(stderr,"%3s: %8.3f +- %6.2f (%8.3f +- %6.3f)\n", yname, avg, sig, 1.0, sig/avg);
-									}
-									exit(0);
+									resname_from_resnum(aas[k],kname);
+									fprintf(stderr,"%4s ", kname);
 								}
+								fprintf(stderr,"\n");
 
-								// Pearson's correlation of AA-wise references (20x)
-								if(reference_stats==2)
+								// Correlation matrices between 20x refrences
+								for(int i=0; i<nintfra; i++)
 								{
-									// Header row
-									resname_from_resnum(aas[y],yname);
-									fprintf(stderr,"Pearson's correlation of AA-wise references (20x):\n");
-									fprintf(stderr,"%4s ", "AA");
-									for(int k=0; k<nintfra; k++)
+									resname_from_resnum(aas[i],kname);
+									fprintf(stderr,"%4s ", kname);
+									for(int j=0; j<nintfra; j++)
 									{
-										resname_from_resnum(aas[k],kname);
-										fprintf(stderr,"%4s ", kname);
+										if(j<i)
+											fprintf(stderr,"%4s ", "-");
+										else
+											fprintf(stderr,"%4.2f ", corrMaps(allmaps[i], allmaps[j],meshes, nr) );
 									}
 									fprintf(stderr,"\n");
+								}
+								fprintf(stderr,"\n");
+								exit(0);
+							}
 
-									// Correlation matrices between 20x refrences
-									for(int i=0; i<nintfra; i++)
+							// Pearson's correlation of each X-Y pair vs. all the others:
+							if(reference_stats==3)
+							{
+								for(int x=0; x<nintfra; x++)
+								{
+									resname_from_resnum(aas[x],xname);
+									for(int y=0; y<nintfra; y++)
 									{
-										resname_from_resnum(aas[i],kname);
-										fprintf(stderr,"%4s ", kname);
-										for(int j=0; j<nintfra; j++)
+										resname_from_resnum(aas[y],yname);
+										fprintf(stderr,"Pearson's correlation of %s-%s vs all others:\n", xname, yname);
+										fprintf(stderr,"%4s ", "AA");
+										for(int k=0; k<nintfra; k++)
 										{
-											if(j<i)
-												fprintf(stderr,"%4s ", "-");
-											else
-												fprintf(stderr,"%4.2f ", corrMaps(allmaps[i], allmaps[j],meshes, nr) );
+											resname_from_resnum(aas[k],kname);
+											fprintf(stderr,"%4s ", kname);
+										}
+										fprintf(stderr,"\n");
+
+										for(int i=0; i<nintfra; i++)
+										{
+											resname_from_resnum(aas[i],kname);
+											fprintf(stderr,"%4s ", kname);
+											for(int j=0; j<nintfra; j++)
+												fprintf(stderr,"%4.2f ", corrMaps(aamaps[x][y], aamaps[i][j],meshes, nr) );
+											fprintf(stderr,"\n");
 										}
 										fprintf(stderr,"\n");
 									}
-									fprintf(stderr,"\n");
-									exit(0);
 								}
-
-								// Pearson's correlation of each X-Y pair vs. all the others:
-								if(reference_stats==3)
-								{
-									for(int x=0; x<nintfra; x++)
-									{
-										resname_from_resnum(aas[x],xname);
-										for(int y=0; y<nintfra; y++)
-										{
-											resname_from_resnum(aas[y],yname);
-											fprintf(stderr,"Pearson's correlation of %s-%s vs all others:\n", xname, yname);
-											fprintf(stderr,"%4s ", "AA");
-											for(int k=0; k<nintfra; k++)
-											{
-												resname_from_resnum(aas[k],kname);
-												fprintf(stderr,"%4s ", kname);
-											}
-											fprintf(stderr,"\n");
-
-											for(int i=0; i<nintfra; i++)
-											{
-												resname_from_resnum(aas[i],kname);
-												fprintf(stderr,"%4s ", kname);
-												for(int j=0; j<nintfra; j++)
-													fprintf(stderr,"%4.2f ", corrMaps(aamaps[x][y], aamaps[i][j],meshes, nr) );
-												fprintf(stderr,"\n");
-											}
-											fprintf(stderr,"\n");
-										}
-									}
-									exit(0);
-								}
+								exit(0);
 							}
 						}
 
-						// GMM reference computation
-						if(gmm_switch)
-						{
-							fprintf(stderr,"%s> GMM reference computation.\n",prog);
 
-							if(gmm_logp)
-							{
-								if(fullgauss) // Full Gaussians
-									refgmmf(xy,s) = optiGMMf(&ng, &gscore, ref(xy,s), ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall);
-								else
-									refgmmd(xy,s) = optiGMMd(&ng, &gscore, ref(xy,s), ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall);
-							}
-							else // Correlation-based goodness-of-fit (either observations or logP)
-							{
-								if(dimensions==3) // 3D
-								{
-									if(fullgauss) // Full Gaussians
-										refgmmf(xy,s) = optiGMMf(&ng, &gscore, ref(xy,s), allmap3Df, meshes, nr, br, ref(xy,s).n_cols, ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma3D);
-									else // Diagonal Gaussians
-										refgmmd(xy,s) = optiGMMd(&ng, &gscore, ref(xy,s), allmap3Df, meshes, nr, br, ref(xy,s).n_cols, ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma3D);
-								}
-								else // 6D
-								{
-									// MON: DO THIS !!!
-									if(fullgauss) // Full Gaussians
-										refgmmf(xy,s) = optiGMMf(&ng, &gscore, ref(xy,s), allmapf, meshes, nr, br, ref(xy,s).n_cols, ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma);
-									else // Diagonal Gaussians
-										refgmmd(xy,s) = optiGMMd(&ng, &gscore, ref(xy,s), allmapf, meshes, nr, br, ref(xy,s).n_cols, ngauss, dngauss, nrepeats, nkm, nem, verb, gmm_tryall, gmm_obs, nre, resigma, arma);
-								}
-							}
-
-							if(ng==0) // If not valid GMM
-							{
-								fprintf(stderr,"Sorry, optiGMM did not obtain a valid GMM, forcing exit!\n");
-								exit(1);
-							}
-
-							fprintf(stdout,"%s> %2d %2d %2d %2d %1d %3s %3s %10d %3d %8.6f %6.2f\n",prog,x+1,y+1,0,0,s,"ALL","ALL",ref(xy,s).n_cols,ng,gscore,timer.getElapsedTime());
-
-							avg_ng[nintfra*nintfra*nslices*nft*nft + nslices*xy + s] = ng; // storing number of gaussians for statistics
-
-							// MON: check "resampling"
-							// Overwriting the bin-wise reference map "allmapf"
-							if(gmm_resample)
-							{
-								fprintf(stdout,"%s> Resampling GMM into our Map...\n",prog);
-								// Resample a GMM into our Map structure
-								if(dimensions==3) // 3D
-								{
-									if(gmm_obs)
-									{
-										// Resample a GMM into an Observables float map using our Map structure
-										if(fullgauss) // Full Gaussians
-											gmm2obs(refgmmf(xy,s), allmap3Df, ref(xy,s).n_cols, br, meshes, nr, nre, resigma);
-										else // Diagonal Gaussians
-											gmm2obs(refgmmd(xy,s), allmap3Df, ref(xy,s).n_cols, br, meshes, nr, nre, resigma);
-									}
-									else
-									{
-										// Compute the Log(P) map from a Diagonal GMM (using our Map structure)
-										if(fullgauss) // Full Gaussians
-											gmm2logP(refgmmf(xy,s), allmap3Df, br, meshes, nr);
-										else // Diagonal Gaussians
-											gmm2logP(refgmmd(xy,s), allmap3Df, br, meshes, nr);
-									}
-								}
-								else // 6D
-								{
-									if(gmm_obs)
-									{
-										// Resample a GMM into an Observables float map using our Map structure
-										if(fullgauss) // Full Gaussians
-											gmm2obs(refgmmf(xy,s), allmapf, ref(xy,s).n_cols, br, meshes, nr, nre, resigma);
-										else // Diagonal Gaussians
-											gmm2obs(refgmmd(xy,s), allmapf, ref(xy,s).n_cols, br, meshes, nr, nre, resigma);
-									}
-									else
-									{
-										// Compute the Log(P) map from a Diagonal GMM (using our Map structure)
-										if(fullgauss) // Full Gaussians
-											gmm2logP(refgmmf(xy,s), allmapf, br, meshes, nr);
-										else // Diagonal Gaussians
-											gmm2logP(refgmmd(xy,s), allmapf, br, meshes, nr);
-									}
-								}
-							}
-							else // Pure GMM
-							{
-								// Saving i-j GMMS
-								fprintf(stdout,"Dumping reference GMM xy %2d s %1d to disk ...\n",xy,s);
-								if(fullgauss) // Full Gaussians
-									dumpGMMf(refgmmf(xy,s), f_map);
-								else // Diagonal Gaussians
-									dumpGMMd(refgmmd(xy,s), f_map);
-							}
-						}
-
-						// Bin-maps stuff only if no GMMs or if GMM-Resampling
 						float weight;
-						if(!gmm_switch || gmm_resample)
+						for(int i=0; i<nintfra; i++)
 						{
-							for(int i=0; i<nintfra; i++)
+							// Skip missing intereacting frames, e.g. GLY does not have CB...
+							if(x >= mapping[i][0]) // number of interacting frames for i-th residue
+								continue;
+
+							weight = 1.0;
+
+							if(other_reference)
 							{
-								// Skip missing intereacting frames, e.g. GLY does not have CB...
-								if(x >= mapping[i][0]) // number of interacting frames for i-th residue
-									continue;
-
-								weight = 1.0;
-
-								if(other_reference)
-								{
-									// Mon: The new philosophy for Reference maps should be here!
-									initMap(&allmap, meshes, nr); // initialize all 6D map
-
-									for(int j=0; j<nintfra; j++)
-										accumulateMap(allmap, aamaps[i][j], meshes, nr); // Non-Bonding
-
-									convertMap(allmap,allmapf, meshes, nr); // Convert 6D Integer map into an already initialized Float map
-								}
+								// Mon: The new philosophy for Reference maps should be here!
+								initMap(&allmap, meshes, nr); // initialize all 6D map
 
 								for(int j=0; j<nintfra; j++)
+									accumulateMap(allmap, aamaps[i][j], meshes, nr); // Non-Bonding
+
+								convertMap(allmap,allmapf, meshes, nr); // Convert 6D Integer map into an already initialized Float map
+							}
+
+							for(int j=0; j<nintfra; j++)
+							{
+								// Skip missing intereacting frames, e.g. GLY does not have CB...
+								if(y >= mapping[j][0]) // number of interacting frames for j-th residue
+									continue;
+
+								int ij = i*nintfra + j;
+
+								if(!constant_sigma || compute_stats) // if sigma is variable (it depends on i-j)
+									current_sigma = sippl_sigma * (float)nij[i][j]/tcells6D; // i-j dependent sigma
+
+								if(wxy_switch)
 								{
-									// Skip missing intereacting frames, e.g. GLY does not have CB...
-									if(y >= mapping[j][0]) // number of interacting frames for j-th residue
-										continue;
+									weight = 1.0;
+									if( (i==aa2i[wx] && j==aa2i[wy]) || (i==aa2i[wy] && j==aa2i[wx]) ) // i-j and j-i the same
+										weight = wxy;
+								}
 
-									int ij = i*nintfra + j;
+								if(wmap_switch)
+									weight = wmap[i][j];
 
-									if(!constant_sigma || compute_stats) // if sigma is variable (it depends on i-j)
-										current_sigma = sippl_sigma * (float)nij[i][j]/tcells6D; // i-j dependent sigma
+								if(dimensions==3) // 3D
+								{
+									char iname[5],jname[5];
+									resname_from_resnum(aas[i],iname);
+									resname_from_resnum(aas[j],jname);
+									printf("%s-%s ",iname,jname);
 
-									if(wxy_switch)
+									convertMap3D(aamaps3D[i][j], aamaps3Df, meshes, nr); // Convert 3D Integer map into an already initialized Float map
+
+									freeMap(aamaps3D[i][j], meshes, nr); // All-N integer 6D map (aamaps[i][j]) not needed anymore
+									free(aamaps3D[i][j]);
+
+									if(tau_switch) // Only available for 3D
 									{
-										weight = 1.0;
-										if( (i==aa2i[wx] && j==aa2i[wy]) || (i==aa2i[wy] && j==aa2i[wx]) ) // i-j and j-i the same
-											weight = wxy;
+										sprintf(temp,"%s_tau_r%c%c.txt",out_file,aas[i],aas[j]);
+										writeTau(temp,aamaps3Df,meshes,br,nr);
 									}
+								}
+								else // 6D
+								{
+									char iname[5],jname[5];
+									resname_from_resnum(aas[i],iname);
+									resname_from_resnum(aas[j],jname);
 
-									if(wmap_switch)
-										weight = wmap[i][j];
-
-									if(dimensions==3) // 3D
+									if(dimensions == 4) // 4D
 									{
-										char iname[5],jname[5];
-										resname_from_resnum(aas[i],iname);
-										resname_from_resnum(aas[j],jname);
-										printf("%s-%s ",iname,jname);
-
-										if(gmm_resample) // Overwriting the bin-wise reference map "allmap3Df" with re-sampled versions
-										{
-											if(gmm_obs)
-											{
-												// Resample a GMM into an Observables float map using our Map structure
-												if(fullgauss) // Full Gaussians
-													gmm2obs(gmmf(xy, ij, s), aamaps3Df, ndata[s][xy][ij], br, meshes, nr, nre, resigma);
-												else // Diagonal Gaussians
-													gmm2obs(gmmd(xy, ij, s), aamaps3Df, ndata[s][xy][ij], br, meshes, nr, nre, resigma);
-											}
-											else
-											{
-												// Compute the Log(P) map from a Diagonal GMM (using our Map structure)
-												if(fullgauss) // Full Gaussians
-													gmm2logP(gmmf(xy, ij, s), aamaps3Df, br, meshes, nr);
-												else // Diagonal Gaussians
-													gmm2logP(gmmd(xy, ij, s), aamaps3Df, br, meshes, nr);
-											}
-										}
-										else
-											convertMap3D(aamaps3D[i][j], aamaps3Df, meshes, nr); // Convert 3D Integer map into an already initialized Float map
-
-										freeMap(aamaps3D[i][j], meshes, nr); // All-N integer 6D map (aamaps[i][j]) not needed anymore
-										free(aamaps3D[i][j]);
-
-										if(tau_switch) // Only available for 3D
-										{
-											sprintf(temp,"%s_tau_r%c%c.txt",out_file,aas[i],aas[j]);
-											writeTau(temp,aamaps3Df,meshes,br,nr);
-										}
+										convertMap(aamaps[i][j],aamapsf, nr, ncells[0], nchis); // Convert 6D Integer map into an already initialized Float map
+										freeMap(aamaps[i][j], nr, ncells[0], nchis); // All-N integer 6D map (aamaps[i][j]) not needed anymore
 									}
 									else // 6D
 									{
-										char iname[5],jname[5];
-										resname_from_resnum(aas[i],iname);
-										resname_from_resnum(aas[j],jname);
-
-										if(gmm_resample) // Overwriting the bin-wise reference map "allmapf"
-										{
-											if(gmm_obs)
-											{
-												// Resample a GMM into an Observables float map using our Map structure
-												if(fullgauss) // Full Gaussians
-													gmm2obs(gmmf(xy, ij, s), aamapsf, ndata[s][xy][ij], br, meshes, nr, nre, resigma);
-												else // Diagonal Gaussians
-													gmm2obs(gmmd(xy, ij, s), aamapsf, ndata[s][xy][ij], br, meshes, nr, nre, resigma);
-											}
-											else
-											{
-												// Compute the Log(P) map from a Diagonal GMM (using our Map structure)
-												if(fullgauss) // Full Gaussians
-													gmm2logP(gmmf(xy, ij, s), aamapsf, br, meshes, nr);
-												else // Diagonal Gaussians
-													gmm2logP(gmmd(xy, ij, s), aamapsf, br, meshes, nr);
-
-												fprintf(stderr,"Sorry, GMM without resampling in 6D not implemented yet! Forcing exit!\n");
-												exit(1);
-											}
-										}
-										else
-										{
-											if(dimensions == 4) // 4D
-											{
-												convertMap(aamaps[i][j],aamapsf, nr, ncells[0], nchis); // Convert 6D Integer map into an already initialized Float map
-												freeMap(aamaps[i][j], nr, ncells[0], nchis); // All-N integer 6D map (aamaps[i][j]) not needed anymore
-											}
-											else // 6D
-											{
-												convertMap(aamaps[i][j],aamapsf, meshes, nr); // Convert 6D Integer map into an already initialized Float map
-												freeMap(aamaps[i][j], meshes, nr); // All-N integer 6D map (aamaps[i][j]) not needed anymore
-											}
-										}
-
-										free(aamaps[i][j]);
+										convertMap(aamaps[i][j],aamapsf, meshes, nr); // Convert 6D Integer map into an already initialized Float map
+										freeMap(aamaps[i][j], meshes, nr); // All-N integer 6D map (aamaps[i][j]) not needed anymore
 									}
 
-									// GENERATING THE POTENTIAL MAP
-									switch(reftype)
-									{
-									case 1: // ORDER_AVE reference state
-										if(dimensions==3) // 3D
-										{
-											if(verb>0)
-												printf("%s> ORDER_AVE's reference state (3D RAPDF i-j and j-i) ",prog);
+									free(aamaps[i][j]);
+								}
 
-											if(gmm_resample && !gmm_obs) // Mon: Consider name change: gmm_resample --> gmm_obs or gmm_logp
-												subtractMap(aamaps3Df, allmap3Df, meshes, nr);
-											else
-												createMapOrderAVE(aamaps3Df, allmap3Df, meshes, nr, normbydist, izero, tzero, current_sigma, weight);
-										}
-										else // 4D or 6D
-										{
-											if(verb>0)
-												printf("%s> ORDER_AVE's reference state (%dD RAPDF only i-j) sippl=%4.1f %c%c_wxy= %.2f ", prog, dimensions, current_sigma, wx, wy, weight);
-
-											if(dimensions == 4) // 4D
-											{
-												if(gmm_resample && !gmm_obs)
-													subtractMap(aamapsf, allmapf, nr, ncells[0], nchis);
-												else
-													createMapOrderAVE(aamapsf, allmapf, nr, ncells[0], nchis, normbydist, izero, tzero, current_sigma, weight);
-											}
-											else // 6D
-											{
-												if(gmm_resample && !gmm_obs)
-													subtractMap(aamapsf, allmapf, meshes, nr);
-												else
-													createMapOrderAVE(aamapsf, allmapf, meshes, nr, normbydist, normref, izero, tzero, current_sigma, weight);
-											}
-										}
-										break;
-									case 2:
-										if(dimensions==3)
-										{
-											if(verb>0)
-												printf("%s> Quasi-chemical reference state (3D KBP i-j and j-i) ",prog);
-											createMapKBP(aamaps3Df, allmap3Df, meshes, nr, xi[i]*xi[j]);
-										}
-										else
-										{
-											if(verb>0)
-												printf("%s> Quasi-chemical reference state (6D KBP i-j only) ",prog);
-											createMapKBP(aamapsf, allmapf, meshes, nr, xi[j]*xi[i], izero, tzero);
-										}
-										break;
-									case 3:
-										if(dimensions==3)
-										{
-											if(verb>0)
-												printf("%s> Finite ideal-gas reference state (3D DFIRE's i-j and j-i) ",prog);
-											createMapDFIRE(aamaps3Df, allmap3Df, meshes, nr, br);
-										}
-										break;
-									case 4:
-										if(dimensions==3)
-										{
-											if(verb>0)
-												printf("%s> Finite ideal-gas reference state (3D ICOSA-like i-j and j-i) ",prog);
-											createMapMyICOSA(aamaps3Df, allmap3Df, meshes, nr, br);
-										}
-										break;
-									default:
-										printf("%s> Please, select a valid reference state! You've selected: %d. Forcing exit!\n",prog,reftype);
-										exit(1);
-										break;
-									}
-									if(verb>0)
-										printf("(%d bytes, %f MB)\n",smap,smap/pow(2,20));
-
-									// DUMPING POTENTIAL MAP INTO FILE
-									if(!gmm_switch || gmm_resample)
+								// GENERATING THE POTENTIAL MAP
+								switch(reftype)
+								{
+								case 1: // ORDER_AVE reference state
+									if(dimensions==3) // 3D
 									{
 										if(verb>0)
-											fprintf(stdout,"%s> Dump %dD map x=%1d y=%1d i=%2d j=%2d %d into file.\n",prog,dimensions,x,y,i,j,s);
-										if(dimensions==3) // 3D
+											printf("%s> ORDER_AVE's reference state (3D RAPDF i-j and j-i) ",prog);
+
+										createMapOrderAVE(aamaps3Df, allmap3Df, meshes, nr, normbydist, izero, tzero, current_sigma, weight);
+									}
+									else // 4D or 6D
+									{
+										if(verb>0)
+											printf("%s> ORDER_AVE's reference state (%dD RAPDF only i-j) sippl=%4.1f %c%c_wxy= %.2f ", prog, dimensions, current_sigma, wx, wy, weight);
+
+										if(dimensions == 4) // 4D
 										{
-											dumpMapICOSA(aamaps3Df, meshes, nr, f_map);
-											if(!disable_byAA)
-											{
-												fprintf(f_byaa,"%s> Dump map %2d %2d %1d into file.\n",prog,i,j,s);
-												printMap(f_byaa, aamaps3Df, meshes, nr, nchis, mynorm);
-											}
+											createMapOrderAVE(aamapsf, allmapf, nr, ncells[0], nchis, normbydist, izero, tzero, current_sigma, weight);
 										}
-										else if(dimensions == 4) // 4D
-											dumpMap(aamapsf, nr, ncells[0], nchis, f_map);
 										else // 6D
-											dumpMap(aamapsf, meshes, nr, f_map);
+										{
+											createMapOrderAVE(aamapsf, allmapf, meshes, nr, normbydist, normref, izero, tzero, current_sigma, weight);
+										}
+									}
+									break;
+								case 2:
+									if(dimensions==3)
+									{
+										if(verb>0)
+											printf("%s> Quasi-chemical reference state (3D KBP i-j and j-i) ",prog);
+										createMapKBP(aamaps3Df, allmap3Df, meshes, nr, xi[i]*xi[j]);
+									}
+									else
+									{
+										if(verb>0)
+											printf("%s> Quasi-chemical reference state (6D KBP i-j only) ",prog);
+										createMapKBP(aamapsf, allmapf, meshes, nr, xi[j]*xi[i], izero, tzero);
+									}
+									break;
+								case 3:
+									if(dimensions==3)
+									{
+										if(verb>0)
+											printf("%s> Finite ideal-gas reference state (3D DFIRE's i-j and j-i) ",prog);
+										createMapDFIRE(aamaps3Df, allmap3Df, meshes, nr, br);
+									}
+									break;
+								case 4:
+									if(dimensions==3)
+									{
+										if(verb>0)
+											printf("%s> Finite ideal-gas reference state (3D ICOSA-like i-j and j-i) ",prog);
+										createMapMyICOSA(aamaps3Df, allmap3Df, meshes, nr, br);
+									}
+									break;
+								default:
+									printf("%s> Please, select a valid reference state! You've selected: %d. Forcing exit!\n",prog,reftype);
+									exit(1);
+									break;
+								}
+								if(verb>0)
+									printf("(%d bytes, %f MB)\n",smap,smap/pow(2,20));
+
+								// DUMPING POTENTIAL MAP INTO FILE
+								if(verb>0)
+									fprintf(stdout,"%s> Dump %dD map x=%1d y=%1d i=%2d j=%2d %d into file.\n",prog,dimensions,x,y,i,j,s);
+								if(dimensions==3) // 3D
+								{
+									dumpMapICOSA(aamaps3Df, meshes, nr, f_map);
+									if(!disable_byAA)
+									{
+										fprintf(f_byaa,"%s> Dump map %2d %2d %1d into file.\n",prog,i,j,s);
+										printMap(f_byaa, aamaps3Df, meshes, nr, nchis, mynorm);
 									}
 								}
+								else if(dimensions == 4) // 4D
+									dumpMap(aamapsf, nr, ncells[0], nchis, f_map);
+								else // 6D
+									dumpMap(aamapsf, meshes, nr, f_map);
 							}
 						}
 					}
 
 				fprintf(stderr,"All maps stuff seems complete!...\n");
 
-				if(gmm_switch)
-				{
-					// MON: check this
-					if(dimensions==3) // 3D
-					{
-						freeMap(arma3D, meshes, nr); // Not needed anymore
-						freeMap(dummymapf3D, meshes, nr);
-					}
-					else if(dimensions == 4) // 4D
-					{
-						freeMap(arma, nr, ncells[0], nchis);
-						freeMap(dummymapf, nr, ncells[0], nchis);
-					}
-					else // 6D
-					{
-						freeMap(arma, meshes, nr); // Not needed anymore
-						freeMap(dummymapf, meshes, nr);
-					}
-
-					// Some statistics about the selected number of gaussians per GMM
-					float favg_ng = average(avg_ng,nintfra*nintfra*nft*nft*nslices);
-					printf("\n%s> Number of ij gaussians per GMM: %.2f +- %.2f\n",prog,favg_ng,sigma(avg_ng,nintfra*nintfra*nft*nft*nslices,favg_ng));
-					favg_ng = average(avg_ng+nintfra*nintfra*nft*nft*nslices,nft*nft*nslices);
-					printf("%s> Number of reference gaussians per GMM: %.2f +- %.2f\n",prog,favg_ng,sigma(avg_ng+nintfra*nintfra*nft*nft*nslices,nft*nft*nslices,favg_ng));
-				}
 
 				// MON: this must be within the last for-loop... otherwise memory waste...
-				if(!gmm_switch || gmm_resample || !gmm_logp) // Bin-maps stuff only if no GMMs or if GMM-Resampling or not GMM-LogP
+				// Free memory
+				if(dimensions==3) // 3D
 				{
-					// Free memory
-					if(dimensions==3) // 3D
+					// Free the 2D part of the 3D integer maps
+					for(int x=0; x<nintfra; x++)
+						free(aamaps3D[x]);
+					free(aamaps3D);
+
+					// Free "allmap3Df"
+					freeMap(allmap3Df, meshes, nr);
+					free(allmap3Df);
+
+					// Free the 2D part of the 8D float maps
+					for(int s=0; s<nslices; s++)
 					{
-						// Free the 2D part of the 3D integer maps
-						for(int x=0; x<nintfra; x++)
-							free(aamaps3D[x]);
-						free(aamaps3D);
-
-						// Free "allmap3Df"
-						freeMap(allmap3Df, meshes, nr);
-						free(allmap3Df);
-
-						// Free the 2D part of the 8D float maps
-						for(int s=0; s<nslices; s++)
-						{
-							for(int x=0; x<nft; x++)
-								free(xyaamaps3D[s][x]);
-							free(xyaamaps3D[s]);
-						}
-						free(xyaamaps3D);
-
+						for(int x=0; x<nft; x++)
+							free(xyaamaps3D[s][x]);
+						free(xyaamaps3D[s]);
 					}
-					else if(dimensions == 4) // 4D
+					free(xyaamaps3D);
+
+				}
+				else if(dimensions == 4) // 4D
+				{
+					// Free the 2D part of the 6D integer maps
+					for(int x=0; x<nintfra; x++)
+						free(aamaps[x]);
+					free(aamaps);
+
+					// Free "allmapf"
+					freeMap(allmapf, nr, ncells[0], nchis);
+
+					// Free 6D map for X-Y pair
+					freeMap(aamapsf, nr, ncells[0], nchis);
+
+					// Free the 2D part of the 8D float maps
+					for(int s=0; s<nslices; s++)
 					{
-						// Free the 2D part of the 6D integer maps
-						for(int x=0; x<nintfra; x++)
-							free(aamaps[x]);
-						free(aamaps);
-
-						// Free "allmapf"
-						freeMap(allmapf, nr, ncells[0], nchis);
-
-						// Free 6D map for X-Y pair
-						freeMap(aamapsf, nr, ncells[0], nchis);
-
-						// Free the 2D part of the 8D float maps
-						for(int s=0; s<nslices; s++)
-						{
-							for(int x=0; x<nft; x++)
-								free(xyaamaps[s][x]);
-							free(xyaamaps[s]);
-						}
-						free(xyaamaps);
+						for(int x=0; x<nft; x++)
+							free(xyaamaps[s][x]);
+						free(xyaamaps[s]);
 					}
-					else // 6D
+					free(xyaamaps);
+				}
+				else // 6D
+				{
+					// Free the 2D part of the 6D integer maps
+					for(int x=0; x<nintfra; x++)
+						free(aamaps[x]);
+					free(aamaps);
+
+					// Free "allmapf"
+					freeMap(allmapf, meshes, nr);
+
+					// Free 6D map for X-Y pair
+					freeMap(aamapsf, meshes, nr);
+
+					// Free the 2D part of the 8D float maps
+					for(int s=0; s<nslices; s++) // Mon: check this!
 					{
-						// Free the 2D part of the 6D integer maps
-						for(int x=0; x<nintfra; x++)
-							free(aamaps[x]);
-						free(aamaps);
-
-						// Free "allmapf"
-						freeMap(allmapf, meshes, nr);
-
-						// Free 6D map for X-Y pair
-						freeMap(aamapsf, meshes, nr);
-
-						// Free the 2D part of the 8D float maps
-						for(int s=0; s<nslices; s++) // Mon: check this!
-						{
-							for(int x=0; x<nft; x++)
-								free(xyaamaps[s][x]);
-							free(xyaamaps[s]);
-						}
-						free(xyaamaps);
+						for(int x=0; x<nft; x++)
+							free(xyaamaps[s][x]);
+						free(xyaamaps[s]);
 					}
+					free(xyaamaps);
 				}
 			}
 
@@ -2877,192 +2371,95 @@ int main(int argc, char **argv)
 			fclose(f_map);
 			exit(0);
 		}
-		else // Reading potential maps from file (either Bin-wise or GMM)
+		else // Reading potential maps from file
 		{
-			if(gmm_switch) // GMM
+			for(int s=0; s<nslices; s++)
 			{
-				printf("%s> Reading GMM maps (3D, 4D, or 6D):\n",prog);
+				if(dimensions==3) // 3D
+				{
+					maps3D[s] = NULL; // required for automatic memory allocation
+					initMap3D(&maps3D[s],nft); // allocate and initialize the first 2D (xy)
 
-				// First reading all x-y and i-j maps
-				for(int x=0; x<nft; x++)
-					for(int y=0; y<nft; y++) // AP and PA
-					{
-						int xy = nft*x + y;
-
-						// Read i-j GMMs
-						for(int i=0; i<nintfra; i++)
-						{
-							// Skip missing intereacting frames
-							if(x >= mapping[i][0]) // number of interacting frames for i-th residue
-								continue;
-
-							for(int j=0; j<nintfra; j++)
-							{
-								// Skip missing intereacting frames
-								if(y >= mapping[j][0]) // number of interacting frames for j-th residue
-									continue;
-
-								for(int s=0; s<nslices; s++)
-								{
-									int ij = nintfra*i + j;
-
-									fprintf(stdout,"x= %d  y= %d  i= %2d  j= %2d  s= %1d GMM:\n",x,y,i+1,j+1,s);
-
-									if(fullgauss) // Full Gaussians
-									{
-										gmmf(xy, ij, s) = readGMMf(f_map);
-										if(verb>0)
-										{
-											gmmf(xy, ij, s).hefts.print("weights:");
-											gmmf(xy, ij, s).means.print("means:");
-											gmmf(xy, ij, s).fcovs.print("fcovs:");
-										}
-									}
-									else // Diagonal Gaussians
-									{
-										gmmd(xy, ij, s) = readGMMd(f_map);
-										if(verb>0)
-										{
-											gmmd(xy, ij, s).hefts.print("weights:");
-											gmmd(xy, ij, s).means.print("means:");
-											gmmd(xy, ij, s).dcovs.print("dcovs:");
-										}
-									}
-								}
-							}
-						}
-					}
-
-				// Second reading all x-y reference maps
-				for(int s=0; s<nslices; s++)
+					smap=0;
+					printf("%s> Reading Bin-wise 3D maps:\n",prog);
 					for(int x=0; x<nft; x++)
 						for(int y=0; y<nft; y++) // AP and PA
 						{
-							int xy = nft*x + y;
+							initMap3D(&maps3D[s][x][y],nintfra); // allocate and initialize the first 2D (ij)
 
-							// Read Reference GMMs
-							fprintf(stdout,"Reading reference GMM: x= %d  y= %d  i= %2d  j= %2d  s= %1d\n",x,y,0,0,s);
+							for(int i=0; i<nintfra; i++)
+							{
+								// Skip missing intereacting frames, e.g. GLY does not have CB...
+								if(x >= mapping[i][0]) // number of interacting frames for i-th residue
+									continue;
 
-							if(fullgauss) // Full Gaussians
-							{
-								refgmmf(xy, s) = readGMMf(f_map);
-								if(verb>0)
+								for(int j=0; j<nintfra; j++)
 								{
-									refgmmf(xy, s).hefts.print("weights:");
-									refgmmf(xy, s).means.print("means:");
-									refgmmf(xy, s).fcovs.print("fcovs:");
-								}
-							}
-							else // Diagonal Gaussians
-							{
-								refgmmd(xy, s) = readGMMd(f_map);
-								if(verb>0)
-								{
-									refgmmd(xy, s).hefts.print("weights:");
-									refgmmd(xy, s).means.print("means:");
-									refgmmd(xy, s).dcovs.print("dcovs:");
+									// Skip missing intereacting frames, e.g. GLY does not have CB...
+									if(y >= mapping[j][0]) // number of interacting frames for j-th residue
+										continue;
+
+									printf("%s> Reading Bin-wise 3D map: %1d %2d %2d %2d %2d\n",prog,s,x,y,i,j);
+
+									maps3D[s][x][y][i][j] = getMapICOSA(f_map, meshes, nr, &smap); // Get raw Map from binary FILE (automatic memory allocation)
+
+									if(!disable_byAA)
+									{
+										char iname[5],jname[5];
+										resname_from_resnum(aas[i],iname);
+										resname_from_resnum(aas[j],jname);
+										fprintf(f_byaa,"%s> 3D-map %d-%d (x-y) %s-%s (i-j) s=%d\n",prog,x,y,iname,jname,s);
+										printMap(f_byaa, maps3D[s][x][y][i][j], meshes, nr, nchis, mynorm);
+									}
 								}
 							}
 						}
-
-				printf("%s> GMM %dD maps read!\n",prog,dimensions);
-
-				if(gmm_resample)
-				{
-					fprintf(stderr,"Sorry, energy evaluation from resampled GMM not available yet! Forcing exit!\n");
-					exit(0);
+					printf("%s> All 3D-maps read! (%d bytes, %f MB)\n",prog,smap,smap/pow(2,20));
 				}
-			}
-			else // Bin-wise
-			{
-				for(int s=0; s<nslices; s++)
+				else // 4D or 6D
 				{
-					if(dimensions==3) // 3D
-					{
-						maps3D[s] = NULL; // required for automatic memory allocation
-						initMap3D(&maps3D[s],nft); // allocate and initialize the first 2D (xy)
+					maps6D[s] = NULL;
+					initMap8D(&maps6D[s],nft); // allocate and initialize the first 2D (xy)
 
-						smap=0;
-						printf("%s> Reading Bin-wise 3D maps:\n",prog);
-						for(int x=0; x<nft; x++)
-							for(int y=0; y<nft; y++) // AP and PA
+					printf("%s> Reading Bin-wise %dD maps:\n",prog,dimensions);
+					smap=0;
+					for(int x=0; x<nft; x++)
+						for(int y=0; y<nft; y++) // AP and PA
+						{
+							initMap6D(&maps6D[s][x][y],nintfra); // allocate and initialize the first 2D (ij)
+
+							char iname[5],jname[5];
+
+							for(int i=0; i<nintfra; i++)
 							{
-								initMap3D(&maps3D[s][x][y],nintfra); // allocate and initialize the first 2D (ij)
+								// Skip missing intereacting frames, e.g. GLY does not have CB...
+								if(x >= mapping[i][0]) // number of interacting frames for i-th residue
+									continue;
 
-								for(int i=0; i<nintfra; i++)
+								resname_from_resnum(aas[i],iname);
+
+								for(int j=0; j<nintfra; j++)
 								{
 									// Skip missing intereacting frames, e.g. GLY does not have CB...
-									if(x >= mapping[i][0]) // number of interacting frames for i-th residue
+									if(y >= mapping[j][0]) // number of interacting frames for j-th residue
 										continue;
 
-									for(int j=0; j<nintfra; j++)
+									resname_from_resnum(aas[j],jname);
+									printf("%s> Reading Bin-wise %dD map (%s-%s): %1d %2d %2d %2d %2d\n",prog,dimensions,iname,jname,s,x,y,i,j);
+
+									if(dimensions == 4) // 4D
 									{
-										// Skip missing intereacting frames, e.g. GLY does not have CB...
-										if(y >= mapping[j][0]) // number of interacting frames for j-th residue
-											continue;
-
-										printf("%s> Reading Bin-wise 3D map: %1d %2d %2d %2d %2d\n",prog,s,x,y,i,j);
-
-										maps3D[s][x][y][i][j] = getMapICOSA(f_map, meshes, nr, &smap); // Get raw Map from binary FILE (automatic memory allocation)
-
-										if(!disable_byAA)
-										{
-											char iname[5],jname[5];
-											resname_from_resnum(aas[i],iname);
-											resname_from_resnum(aas[j],jname);
-											fprintf(f_byaa,"%s> 3D-map %d-%d (x-y) %s-%s (i-j) s=%d\n",prog,x,y,iname,jname,s);
-											printMap(f_byaa, maps3D[s][x][y][i][j], meshes, nr, nchis, mynorm);
-										}
+										maps6D[s][x][y][i][j] = getMap(f_map, nr, ncells[0], nchis, &smap); // Get raw 6D Map from binary FILE (automatic memory allocation)
+										// MON: Print Order_AVE 4D raw Map (REMOVE ME!)
+										if(verb > 0)
+											printMap(stdout, maps6D[s][x][y][i][j], nr, ncells[0], nchis);
 									}
+									else // 6D
+										maps6D[s][x][y][i][j] = getMap(f_map, meshes, nr, &smap); // Get raw 6D Map from binary FILE (automatic memory allocation)
 								}
 							}
-						printf("%s> All 3D-maps read! (%d bytes, %f MB)\n",prog,smap,smap/pow(2,20));
-					}
-					else // 4D or 6D
-					{
-						maps6D[s] = NULL;
-						initMap8D(&maps6D[s],nft); // allocate and initialize the first 2D (xy)
-
-						printf("%s> Reading Bin-wise %dD maps:\n",prog,dimensions);
-						smap=0;
-						for(int x=0; x<nft; x++)
-							for(int y=0; y<nft; y++) // AP and PA
-							{
-								initMap6D(&maps6D[s][x][y],nintfra); // allocate and initialize the first 2D (ij)
-
-								char iname[5],jname[5];
-
-								for(int i=0; i<nintfra; i++)
-								{
-									// Skip missing intereacting frames, e.g. GLY does not have CB...
-									if(x >= mapping[i][0]) // number of interacting frames for i-th residue
-										continue;
-
-									resname_from_resnum(aas[i],iname);
-
-									for(int j=0; j<nintfra; j++)
-									{
-										// Skip missing intereacting frames, e.g. GLY does not have CB...
-										if(y >= mapping[j][0]) // number of interacting frames for j-th residue
-											continue;
-
-										resname_from_resnum(aas[j],jname);
-										printf("%s> Reading Bin-wise %dD map (%s-%s): %1d %2d %2d %2d %2d\n",prog,dimensions,iname,jname,s,x,y,i,j);
-
-										if(dimensions == 4) // 4D
-										{
-											maps6D[s][x][y][i][j] = getMap(f_map, nr, ncells[0], nchis, &smap); // Get raw 6D Map from binary FILE (automatic memory allocation)
-											// MON: Print Order_AVE 4D raw Map (REMOVE ME!)
-											if(verb > 0)
-												printMap(stdout, maps6D[s][x][y][i][j], nr, ncells[0], nchis);
-										}
-										else // 6D
-											maps6D[s][x][y][i][j] = getMap(f_map, meshes, nr, &smap); // Get raw 6D Map from binary FILE (automatic memory allocation)
-									}
-								}
-							}
-						printf("%s> All %dD-maps read! (%d bytes, %f MB)\n",prog,dimensions,smap,smap/pow(2,20));
-					}
+						}
+					printf("%s> All %dD-maps read! (%d bytes, %f MB)\n",prog,dimensions,smap,smap/pow(2,20));
 				}
 			}
 		}
@@ -3146,39 +2543,12 @@ int main(int argc, char **argv)
 
 
 				// KORP 3D energy function
-				if(gmm_switch && !gmm_resample) // GMM-wise
-				{
-					if(dimensions==3) // 3D
-					{
-							if(fullgauss) // Full Gaussians
-								energy = korpGMM3Df(contacts,icont,gmmf,refgmmf,mapping,smapping,fmapping,br,iaa,use_ji);
-							else // Diagonal Gaussians
-								energy = korpGMM3Dd(contacts,icont,gmmd,refgmmd,mapping,smapping,fmapping,br,iaa,nsmaps,use_ji);
-					}
-					else if(dimensions==4)
-					{
-						if(fullgauss) // Full Gaussians
-							energy = korpGMM4Df(contacts,icont,gmmf,refgmmf,mapping,smapping,fmapping,br,iaa);
-						else // Diagonal Gaussians
-							energy = korpGMM4Dd(contacts,icont,gmmd,refgmmd,mapping,smapping,fmapping,br,iaa);
-					}
-					else // 6D
-					{
-							if(fullgauss) // Full Gaussians
-								energy = korpGMM6Df(contacts,icont,gmmf,refgmmf,mapping,smapping,fmapping,br,iaa);
-							else // Diagonal Gaussians
-								energy = korpGMM6Dd(contacts,icont,gmmd,refgmmd,mapping,smapping,fmapping,br,iaa);
-					}
-				}
-				else // Bin-wise
-				{
-					if(dimensions==3) // 3D
-						energy = korp3D(contacts,icont,maps3D,meshes,mapping,smapping,fmapping,br,iaa,nsmaps,use_ji);
-					else if(dimensions==4) // 4D
-						energy = korp4D(contacts,icont,maps6D,ncells[0],nchis,mapping,smapping,fmapping,br,iaa); // Non-bonding = (nb2 < |i-j|)
-					else // 6D
-						energy = korp6D(contacts,icont,maps6D,meshes,mapping,smapping,fmapping,br,iaa); // Non-bonding = (nb2 < |i-j|)
-				}
+				if(dimensions==3) // 3D
+					energy = korp3D(contacts,icont,maps3D,meshes,mapping,smapping,fmapping,br,iaa,nsmaps,use_ji);
+				else if(dimensions==4) // 4D
+					energy = korp4D(contacts,icont,maps6D,ncells[0],nchis,mapping,smapping,fmapping,br,iaa); // Non-bonding = (nb2 < |i-j|)
+				else // 6D
+					energy = korp6D(contacts,icont,maps6D,meshes,mapping,smapping,fmapping,br,iaa); // Non-bonding = (nb2 < |i-j|)
 
 				printf("%s> %s Energy is %f\n%s>\n",prog,pdbids[ipdb],energy,prog);
 				if(!noenergy_switch)
