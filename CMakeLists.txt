@@ -49,6 +49,15 @@ endif()
 
 project(KORP VERSION 1.28 LANGUAGES CXX)
 
+# KORP_WERROR=ON turns every compiler warning into an error, chaconlib included (it is
+# fetched below, so it gets the flag too). The sources build without a warning under
+# gcc 13 with the flags of this file; off by default so a newer compiler that adds a
+# warning does not break the build. Verification builds should turn it on.
+option(KORP_WERROR "Treat compiler warnings as errors" OFF)
+if(KORP_WERROR)
+  add_compile_options(-Werror)
+endif()
+
 if(KORP_INTEL AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
   message(FATAL_ERROR "KORP_INTEL=ON requires icpx (compiler id IntelLLVM) but CMake is using "
                       "'${CMAKE_CXX_COMPILER}' (${CMAKE_CXX_COMPILER_ID}). Use a fresh build "
@@ -76,7 +85,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${KORP_BIN_DIR}")
 
 # --- chaconlib: the shared code ---------------------------------------------
-set(KORP_CHACONLIB_TAG "1ee20300912646683a4a1a65e1830fd4a3f7addc" CACHE STRING "chaconlib commit or tag to build against")
+set(KORP_CHACONLIB_TAG "ef65f4cb42d8996ff93ac88614259bb863d631a6" CACHE STRING "chaconlib commit or tag to build against")
 include(FetchContent)
 FetchContent_Declare(chaconlib
   GIT_REPOSITORY https://github.com/chaconlab/chaconlib.git
@@ -91,10 +100,9 @@ if(KORP_INTEL)
   set(_f_energy -g -O3 -inline-level=2 -qmkl=parallel)
 else()
   set(_sfx "_gcc")
-  set(_f_tools  -O2 -U_FORTIFY_SOURCE -Wall -fmessage-length=0 -fno-omit-frame-pointer)
-  set(_f_pdb2   -O2 -U_FORTIFY_SOURCE -g -Wall -fmessage-length=0 -fpermissive
-                -Wno-maybe-uninitialized -Wno-unused-but-set-variable)
-  set(_f_energy -O3 -Wall -fmessage-length=0 -fpermissive)
+  set(_f_tools  -O2 -Wall -Wextra -fmessage-length=0 -fno-omit-frame-pointer)
+  set(_f_pdb2   -O2 -g -Wall -Wextra -fmessage-length=0)
+  set(_f_energy -O3 -Wall -Wextra -fmessage-length=0)
 endif()
 
 # The chaconlib libraries, compiled here with KORP's historical flags.
@@ -109,7 +117,7 @@ if(KORP_INTEL)
   target_compile_options(korpe PRIVATE -O3 -qmkl=parallel)
   target_link_options(korpe  PRIVATE -qmkl=parallel)
 else()
-  target_compile_options(korpe PRIVATE -O3 -g -Wall -fmessage-length=0)
+  target_compile_options(korpe PRIVATE -O3 -g -Wall -Wextra -fmessage-length=0)
 endif()
 target_link_libraries(korpe PRIVATE energy pdb2 tools chacon::cli rt)
 set_target_properties(korpe PROPERTIES OUTPUT_NAME korpe${_sfx})
@@ -123,7 +131,7 @@ if(KORP_BUILD_PDBTOOL)
     target_link_options(pdbtool PRIVATE -O3 -qmkl=parallel)
     set_target_properties(pdbtool PROPERTIES OUTPUT_NAME pdb)
   else()
-    target_compile_options(pdbtool PRIVATE -O2 -g -Wall -fmessage-length=0)
+    target_compile_options(pdbtool PRIVATE -O2 -g -Wall -Wextra -fmessage-length=0)
     set_target_properties(pdbtool PROPERTIES OUTPUT_NAME pdbtool_gcc)
   endif()
   target_link_libraries(pdbtool PRIVATE pdb2 tools chacon::cli)
@@ -153,8 +161,8 @@ if(KORP_BUILD_KORP)
     target_link_options(korp PRIVATE -qmkl=parallel -O3)
     set(_korp_name korp)
   else()
-    target_compile_options(korp_sas PRIVATE -O3 -g -Wall -fmessage-length=0 -fno-omit-frame-pointer)
-    target_compile_options(korp PRIVATE -O3 -Wall -fmessage-length=0 -fpermissive -fopenmp)
+    target_compile_options(korp_sas PRIVATE -O3 -g -Wall -Wextra -fmessage-length=0 -fno-omit-frame-pointer)
+    target_compile_options(korp PRIVATE -O3 -Wall -Wextra -fmessage-length=0 -fopenmp)
     target_link_options(korp PRIVATE -fopenmp)
     set(_korp_name korp_gcc)
   endif()

@@ -75,9 +75,10 @@ time korp 3DR200_TMall.txt --notest --nosas --idlen 5 --scrthr 0.5 --nthreads 1 
 #include "libpdb/include/pdbIter.h"
 #include "rtime.h" // Real-timer (Santi's)
 #include "libtools/include/Mersenne.h" // Mersenne Twister Random Number generator
+#include "libtools/include/checked_io.h"
 
 // CHARs
-char temp[FILENAME];
+char temp[FILENAME+64]; // output names: a file name plus a suffix
 char temp2[FILENAME];
 char pdb_file[FILENAME];
 char out_file[FILENAME];
@@ -431,7 +432,7 @@ void parseOptions(int argc, char** argv)
 			    fprintf(stderr, "Error! Could not open /dev/urandom for read\n");
 			    exit(2);
 			  }
-			  fread(b,1,4,fp);
+			  chacon::read_exact(b,1,4,fp,"/dev/urandom");
 			  l |= b[0] & 0xFF;
 			  l <<= 8;
 			  l |= b[1] & 0xFF;
@@ -446,14 +447,14 @@ void parseOptions(int argc, char** argv)
 
 
 		nthreads = NThreads.getValue();
-		if(nthreads>omp_get_max_threads() != nthreads == 0)
+		if(nthreads>omp_get_max_threads() || nthreads == 0) // was "a > b != c == 0": a XOR of two conditions that cannot both hold
 			nthreads = omp_get_max_threads();
 		omp_set_num_threads(nthreads); // Set the number of OpenMP threads to be used
 		fprintf(stderr,"parseOptions> Using %d threads from %d available.\n",nthreads,omp_get_max_threads());
 
     	strcpy(scells,((temp=NCells.getValue()).c_str())); // Gets array with number of cells per shell
     	int nncells = 1;
-    	for(int i=0; i<strlen(scells); i++) // count the number of fields (commas)
+    	for(int i=0; i<(int)strlen(scells); i++) // count the number of fields (commas)
     		if(scells[i]==',')
     			nncells++;
     	if(nncells > MAXSHELLS)
@@ -479,7 +480,7 @@ void parseOptions(int argc, char** argv)
    		if(NBounds.isSet())
    		{
    	    	strcpy(sbounds,((temp=NBounds.getValue()).c_str())); // Gets array with number of cells per shell
-   	    	for(int i=0; i<strlen(sbounds); i++) // count the number of fields (commas)
+   	    	for(int i=0; i<(int)strlen(sbounds); i++) // count the number of fields (commas)
    	    		if(sbounds[i]==',')
    	    			nbounds++;
    	    	if(nbounds > MAXSHELLS)
@@ -690,12 +691,12 @@ int main(int argc, char **argv)
 		fflush(stdout);
 	}
 
-	FILE *f_map; // Binary potential map file (it includes Mesh info too)
+	FILE *f_map = NULL; // Binary potential map file (it includes Mesh info too)
 	// Bining range definition
 	float maxr; // Maximum value of Rab
 	int *scell; // Number of cells in each shell array
 	float dchi; // Chi increment per bin [rad] (Some day this may vary with mesh...)
-	mesh **meshes; // Mesh data structures array
+	mesh **meshes = NULL; // Mesh data structures array
 
 	if(map_switch) // Potential map provided
 	{
@@ -753,7 +754,7 @@ int main(int argc, char **argv)
 	for(int i=0; i<256; i++)
 		iaa[i] = -1; // Initialization (if iaa[i] == -1, then the residue is not mapped)
 	for(int i=0; i<nintres; i++)
-		iaa[ aas[i] ] = i;
+		iaa[ (int)(aas[i]) ] = i;
 	for(int i=0; i<256; i++)
 		fprintf(stderr,"%d ",iaa[i]);
 	fprintf(stderr,"\n");
@@ -765,12 +766,12 @@ int main(int argc, char **argv)
 		aa2i[i] = -1; // initialization
 	for(int i=0; i<nintfra; i++)
 	{
-		aa2i[ AA[i].aa_name1 ] = i; // establish correspondence
+		aa2i[ (int)(AA[i].aa_name1) ] = i; // establish correspondence
 		fprintf(stderr,"%c ",AA[i].aa_name1);
 	}
 	fprintf(stderr,"\n");
 
-	int npdbs; // Total number of PDB files to be processed
+	int npdbs = 0; // Total number of PDB files to be processed
 	char **pdbids; // PDB-IDs list
 	pdbids = (char **) malloc( sizeof(char *) );
 	char *pdbchs; // PDB chain-IDs list
@@ -1007,7 +1008,7 @@ int main(int argc, char **argv)
 			}
 
 			if(!map_switch)
-				fprintf(stdout, "Selected %d chains:\n%s\n", strlen(pdbchs), pdbchs);
+				fprintf(stdout, "Selected %d chains:\n%s\n", (int)strlen(pdbchs), pdbchs);
 
 			if(!notest_switch)
 			{
@@ -1088,7 +1089,7 @@ int main(int argc, char **argv)
 				exit(1);
 			}
 
-			printf("%s> Each contact size is %d bytes\n",prog,sizeof(contact));
+			printf("%s> Each contact size is %d bytes\n",prog,(int)sizeof(contact));
 
 			if(disk_switch) // Direct dump to disk for contacts binary file
 			{
@@ -1177,8 +1178,10 @@ int main(int argc, char **argv)
 					// Load STRIDE (Secondary Structure) data (automatic memory allocation)
 					if(stride_switch)
 					{
-						strncpy(temp2, pdbids[ipdb], strlen(pdbids[ipdb])-4);
-						temp2[strlen(pdbids[ipdb])-4] = '\0';
+						size_t nbase = strlen(pdbids[ipdb]) > 4 ? strlen(pdbids[ipdb])-4 : 0; // the name without ".pdb"
+						if(nbase > FILENAME-1) nbase = FILENAME-1;
+						memcpy(temp2, pdbids[ipdb], nbase);
+						temp2[nbase] = '\0';
 						sprintf(temp,"%s%s", temp2, aux_suffix);
 						printf("%s> Reading SS and SAS from %s\n", prog, temp);
 						int stride_nres = read_stride(temp, &ss, &sas);  // Number of residues read by STRIDE
@@ -1295,7 +1298,7 @@ int main(int argc, char **argv)
 					100*((float)thelix/tnum_res), 100*((float)tsheet/tnum_res), 100*((float)tcoil/tnum_res),
 					100*((float)tturn/tnum_res), 100*((float)tbridge/tnum_res), 100*((float)t310hex/tnum_res),
 					100-100*((float)(thelix+tsheet+tcoil+tturn+tbridge+t310hex)/tnum_res));
-			printf("%s> %d contacts found among %d frames (%.1f/residue at %.0f A cutoff).\n",prog,icont,txin,(float)icont/tnum_res,cutoff);
+			printf("%s> %ld contacts found among %d frames (%.1f/residue at %.0f A cutoff).\n",prog,icont,txin,(float)icont/tnum_res,cutoff);
 			printf("%s> Total memory used for contacts: %ld bytes (%.1f MB)\n", prog, sizeof(contact)*icont, (float)sizeof(contact)*icont/powf(2,20));
 
 			// Write the Binary contacts file
@@ -1571,7 +1574,7 @@ int main(int argc, char **argv)
 		//
 
 		// Write ICOSA-like maps (debugging)
-		FILE *f_byaa;
+		FILE *f_byaa = NULL;
 		if(dimensions==3 && !disable_byAA) // 3D
 		{
 			sprintf(temp,"%s_byAA.txt",out_file);
@@ -1592,8 +1595,8 @@ int main(int argc, char **argv)
 			// Detailed Sippl's sigma stuff
 			float current_sigma;
 			current_sigma = (float) sippl_sigma;
-			int **nij; // Number of contacts i-j map (regardless frame type)
-			int ***nijr; // Number of contacts i-j-r map (regardless frame type)
+			int **nij = NULL; // Number of contacts i-j map (regardless frame type)
+			int ***nijr = NULL; // Number of contacts i-j-r map (regardless frame type)
 			if(!constant_sigma || compute_stats) // if sigma is variable (depends on i-j)
 			{
 				nij = (int **) malloc(sizeof(int *)*nintfra);
@@ -1613,7 +1616,7 @@ int main(int argc, char **argv)
 			}
 
 			// Reading Weights Maps
-			float **wmap;
+			float **wmap = NULL;
 			if(wmap_switch)
 			{
 				fprintf(stderr,"%s> Reading weights maps from: %s\n",prog,wmap_file);
@@ -1678,13 +1681,13 @@ int main(int argc, char **argv)
 
 			// 6D-xy-maps (or 4D)
 			float ****allmapf=NULL;  // Non-bonding "All" map 6D
-			int ******aamaps; // Non-bonding 8D Integer Maps for the 20x20 (400) asymmetric interactions (each aamaps[i][j] will contain a complete 6D map)
+			int ******aamaps = NULL; // Non-bonding 8D Integer Maps for the 20x20 (400) asymmetric interactions (each aamaps[i][j] will contain a complete 6D map)
 			int *********xyaamaps;  // Non-bonding 2D xy-frame-type + 8D Integer Maps for the 20x20 (400) asymmetric interactions (each aamaps[i][j] will contain a complete 6D map)
 			xyaamaps = (int *********) malloc( sizeof(int *********) * nslices);
 
 			// 3D-xy-maps
 			float **allmap3Df=NULL; // "All" map 3D
-			int ****aamaps3D; // 6D Integer Maps for the 20x20 (400) asymmetric interactions (each aamaps3D[i][j] will contain a complete 3D map)
+			int ****aamaps3D = NULL; // 6D Integer Maps for the 20x20 (400) asymmetric interactions (each aamaps3D[i][j] will contain a complete 3D map)
 			int *******xyaamaps3D; // 2D xy-frame-type + 6D Integer Maps for the 20x20 (400) asymmetric interactions (each aamaps3D[i][j] will contain a complete 3D map)
 			xyaamaps3D = (int *******) malloc( sizeof(int *******) * nslices);
 
@@ -1745,8 +1748,7 @@ int main(int argc, char **argv)
 				timer.startTimer(); // timer
 				ninter = 0; // Number of considered interactions
 				int x,y; // Frame-type indices
-				int i,j,s; // AA-type indices
-				long xy,ij; // Current index
+				int i = 0,j,s; // AA-type indices
 				contact mycontact; // Current contact
 				long ncont = 0;
 
@@ -1789,13 +1791,11 @@ int main(int argc, char **argv)
 						x = mycontact.froitA;
 						y = mycontact.froitB;
 
-						i = mapping[ iaa[mycontact.seqA] ] [1+4*mycontact.froitA]; // i-th interaction frame map
-						j = mapping[ iaa[mycontact.seqB] ] [1+4*mycontact.froitB]; // j-th interaction frame map
+						i = mapping[ (int)(iaa[(int)(mycontact.seqA)]) ] [1+4*mycontact.froitA]; // i-th interaction frame map
+						j = mapping[ (int)(iaa[(int)(mycontact.seqB)]) ] [1+4*mycontact.froitB]; // j-th interaction frame map
 
-						xy = x*nft + y; // current x-y index
-						ij = i*nintfra + j; // current i-j index
 
-						s = smapping[mycontact.sd]; // current sequential distance mapping
+						s = smapping[(int)(mycontact.sd)]; // current sequential distance mapping
 						if(s<0) // <0 sequential distance values are intended to discard contacts
 							continue;
 
@@ -1889,7 +1889,6 @@ int main(int argc, char **argv)
 				for(int x=0; x<nft; x++)  // frame x
 					for(int y=0; y<nft; y++) // frame y (AP and PA)
 					{
-						int xy = x*nft + y;
 
 						if(verb > 0)
 							fprintf(stderr,"%s> Convert current XY Reference map into a float reference map.\n",prog);
@@ -2044,7 +2043,6 @@ int main(int argc, char **argv)
 								if(y >= mapping[j][0]) // number of interacting frames for j-th residue
 									continue;
 
-								int ij = i*nintfra + j;
 
 								if(!constant_sigma || compute_stats) // if sigma is variable (it depends on i-j)
 									current_sigma = sippl_sigma * (float)nij[i][j]/tcells6D; // i-j dependent sigma
@@ -2052,7 +2050,7 @@ int main(int argc, char **argv)
 								if(wxy_switch)
 								{
 									weight = 1.0;
-									if( (i==aa2i[wx] && j==aa2i[wy]) || (i==aa2i[wy] && j==aa2i[wx]) ) // i-j and j-i the same
+									if( (i==aa2i[(int)(wx)] && j==aa2i[(int)(wy)]) || (i==aa2i[(int)(wy)] && j==aa2i[(int)(wx)]) ) // i-j and j-i the same
 										weight = wxy;
 								}
 
@@ -2476,7 +2474,7 @@ int main(int argc, char **argv)
 		energies = (float *) malloc( sizeof(float) * npdbs );
 
 		// Open for writing energy file
-		FILE *f_ener; // Binary contacts file
+		FILE *f_ener = NULL; // Binary contacts file
 
 		if(!noenergy_switch)
 		{
@@ -2626,7 +2624,7 @@ int main(int argc, char **argv)
 			all_lowest_scr[i] = 0.0;
 
 		// Open for writing output statistics file
-		FILE *f_plot; // Plots file
+		FILE *f_plot = NULL; // Plots file
 		if(gplot_switch)
 		{
 			sprintf(temp,"%s_%03d_%s.gp",out_file,1,targetids[0]);
@@ -2653,7 +2651,7 @@ int main(int argc, char **argv)
 
 		}
 
-		int itarget;
+		int itarget = 0;
 		int oldindex = 0;
 		int currndecoy = 0;
 		int currnnative = 0;

@@ -236,7 +236,7 @@ int readColumn(char *file, int col, char ***p_data)
 
 	for(int i=0; i<col-1; i++)
 		strcat(fmt, " %*s"); // to get Score column from input file
-	strcat(fmt, " %s");
+	strcat(fmt, " %99s"); // data[cont] holds 100 chars
 	fprintf(stderr,"fmt= %s\n",fmt);
 
 	int cont = 0;
@@ -265,7 +265,7 @@ int readColumn(char *file, int col, char ***p_data)
 				exit(1);
 			}
 
-			if( !( data[cont] = (char *) realloc( data, sizeof(char) * strlen(data[cont]) ) ) ) // reallocate memory for each data
+			if( !( data[cont] = (char *) realloc( data[cont], sizeof(char) * (strlen(data[cont])+1) ) ) ) // shrink each data to its length (it reallocated the array "data" to strlen bytes)
 			{
 				fprintf(stderr,"%s> Memory for each data can't be reallocated! Forcing exit!\n\n","readColumn");
 				exit(1);
@@ -504,7 +504,7 @@ static float *****load_rama_potential(char *ramafile, int rama_model, char *prog
 // frames.  Cases copied verbatim from main().
 static int select_cgmodel(int emodel, korp *map, bool rasp_switch)
 {
-	int cgmodel;
+	int cgmodel = 0;
 	switch(emodel)
 	{
 	case 1: // for ICOSA
@@ -1273,7 +1273,7 @@ int main(int argc, char *argv[])
 	float ebins[] = { 0.01, 0.02, 0.05, 0.10, 0.20, 0.50, 1.00}; // Energy bin size factors
 	float bonding_factor = 0.3; // Bonding energy factor (typically 0.3)
 	float rama_factor = 10.0; // Ramachandran energy factor (typically 10)
-	int ri,rf;
+	int ri = 0,rf = 0;
 	int cgmodel = 0; // Atomic model (for formatting)
 	int nebins = 7; // Number of energy bins
 	int col_bypass = 3; // Column index with the pre-computed energies (only required if "bypass_switch" is True)
@@ -1507,7 +1507,7 @@ int main(int argc, char *argv[])
 	// Initialize aminoacids (ADP)
 	init_aminoacids(Rosseta,pdb);
 
-	double ****loco; // ICOSA potential map
+	double ****loco = NULL; // ICOSA potential map
 	double icosVertices[NVERT][3]; // icosahedron data
 	if(emodel==1)	// ICOSA energy
 	{
@@ -1533,13 +1533,13 @@ int main(int argc, char *argv[])
 
 	// KORP input parameters directly taken from potential map header
 
-	korp *map; // KORP's map structure with all stuff required...
+	korp *map = NULL; // KORP's map structure with all stuff required...
 	if( emodel == 5 || emodel == 56) // KORP or Rama+KORP
 		map = load_korp_map(bf_specified,bonding_factor,mapfile,prog);
 
 	// Reading Dunbrack's PDFs
 	int size = 72; // Number of bins per dimension of the 2D PDF
-	float *****allmaps; // Complete Ramachandran potential (20x20x20 = 8000 72x72 maps)
+	float *****allmaps = NULL; // Complete Ramachandran potential (20x20x20 = 8000 72x72 maps)
 	if(emodel == 6 || rama_switch) // Rama potential
 		allmaps = load_rama_potential(ramafile,rama_model,prog,size);
 
@@ -1617,18 +1617,18 @@ int main(int argc, char *argv[])
 	// Loading Loops Multi-PDB
 	//
 	Macromolecule *loopsr; // Loops as read
-	Macromolecule *loops; // Loops according to selected atomic model
+	Macromolecule *loops = NULL; // Loops according to selected atomic model
 	Macromolecule *loopsrmsd; // Loops according to RMSD atomic model
 	float *lcoord; // Loop coordinates
 	float *coordloopsrmsd; // Loop coordinates for RMSD
 	int natoms_loops;
-	int nloops;
+	int nloops = 0;
 	int nres_loops; // Total number of residues in loops Multi-PDB
-	char *seql; // Loop sequence
-	int *iseql; // Loop sequence indices
+	char *seql = NULL; // Loop sequence
+	int *iseql = NULL; // Loop sequence indices
 	char *seqls; // All loops sequence
-	int *iseqls; // All loops sequence indices
-	int nresl; // Loop number of residues
+	int *iseqls = NULL; // All loops sequence indices
+	int nresl = 0; // Loop number of residues
 	int natomsl; // Loop number of atoms
 
 	int nbmax = 10; // Number of N-best cases maximum fraction
@@ -1640,7 +1640,7 @@ int main(int argc, char *argv[])
 	float *all_corrs; // All cross-correlations array (for statistics computation)
 	float *all_bestrmsds; // All best-RMSDs array (for statistics computation)
 	float *all_bestranks; // All best-Ranks array (for statistics computation)
-	double *all_energies; // All energies for single-run mode (computing energies for a long complete structures list)
+	double *all_energies = NULL; // All energies for single-run mode (computing energies for a long complete structures list)
 	int *all_nloops; // Number of loops for all cases (the number of loops per case may be different)
 	all_rmsds = (float **) malloc(sizeof(float *) * npdbs); // memory allocation
 	all_sorte = (int **) malloc(sizeof(int *) * npdbs); // memory allocation
@@ -1677,8 +1677,8 @@ int main(int argc, char *argv[])
 			sprintf(gpfile,"%s_%s.gp",pdbnames[n],outbase); // Setting single output results file name
 		}
 
-		int *resnumsloop; // Loop residue numbers (only mobile)
-		char *reschainidsloop; // Loop chain-ids (only mobile)
+		int *resnumsloop = NULL; // Loop residue numbers (only mobile)
+		char *reschainidsloop = NULL; // Loop chain-ids (only mobile)
 		int *removed_loops = NULL; // Indices of the removed loops (only for loop mode)
 		int nbadloops = 0; // Number of bad loops (they were removed in loop mode)
 
@@ -2136,7 +2136,7 @@ int main(int argc, char *argv[])
 		Conditions *loopselection2 = new Conditions();
 		loopselection = new Condition(-1,-1,-1,-1,ichain,ichain,ri,rf,-1,-1);
 		loopselection2->add(loopselection);
-		Macromolecule *molnat; // Native macromolecule (complete: environment + loop)
+		Macromolecule *molnat = NULL; // Native macromolecule (complete: environment + loop)
 
 		// Separating Loop from Environment by selection...
 		switch(emodel)
@@ -2220,7 +2220,7 @@ int main(int argc, char *argv[])
 			printf( "%s> %d aminoacid sequence: (Fasta format)\n> %s\n%s\n", prog, nres, mainpdb, seq );
 
 		char *seqnat;
-		int *iseq, *iseqnat;
+		int *iseq = NULL, *iseqnat = NULL;
 
 		if(emodel == 1 || ( (emodel == 5 || emodel == 56) && map->frame_model == 10 && mon_switch) ) // For ICOSA and KORP single frame
 		{
@@ -2253,11 +2253,11 @@ int main(int argc, char *argv[])
 
 		// Get Main-PDB coordinates "coord"
 		float *coord; // Main-PDB coordinates (loop-less, i.e. environment)
-		int *resnums; // Main-PDB residue numbers (loop-less, i.e. environment)
-		char *reschainids; // Main-PDB chain-ids (loop-less, i.e. environment)
+		int *resnums = NULL; // Main-PDB residue numbers (loop-less, i.e. environment)
+		char *reschainids = NULL; // Main-PDB chain-ids (loop-less, i.e. environment)
 		float *coordnat; // Main-PDB Native coordinates
-		int *resnumsnat; // Main-PDB Native residue numbers
-		char *reschainidsnat; // Main-PDB Native chain-ids
+		int *resnumsnat = NULL; // Main-PDB Native residue numbers
+		char *reschainidsnat = NULL; // Main-PDB Native chain-ids
 
 		if(emodel == 1 || emodel == 2 || (emodel == 5 && map->frame_model == 10 && mon_switch) || rama_switch) // For ICOSA, PD2, KORP, and Rama
 		{
@@ -2558,7 +2558,7 @@ int main(int argc, char *argv[])
 
 				if(loops_switch)
 				{
-					int loopNt,loopCt,loopatoms=0;
+					int loopNt = 0,loopCt = 0,loopatoms=0;
 					int i=0;
 					bool isloop=false;
 					while(i<natoms)
